@@ -1,7 +1,6 @@
 """1.0.20: sunrise/sunset night dim uses a ZIP or coordinates for this unit."""
 from __future__ import annotations
 
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -17,12 +16,10 @@ from datetime import datetime, timedelta, timezone  # noqa: E402
 
 
 class VersionPinTests(unittest.TestCase):
-    def test_version_is_1020_everywhere(self) -> None:
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.0.20")
-        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], "1.0.20")
-        lock = json.loads((ROOT / "package-lock.json").read_text())
-        self.assertEqual((lock["version"], lock["packages"][""]["version"]), ("1.0.20", "1.0.20"))
-        self.assertIn("FlightTracker/1.0.20 ", (ROOT / "server/flighttracker.py").read_text())
+    def test_version_is_at_least_1020(self) -> None:
+        # 1.0.21 moved on; test_v1021 pins the exact number.
+        version = (ROOT / "VERSION").read_text().strip()
+        self.assertGreaterEqual(tuple(int(x) for x in version.split(".")), (1, 0, 20))
         self.assertEqual(CONFIG_SCHEMA, 6)
         self.assertEqual(DEFAULT_CONFIG["schema"], 6)
         self.assertEqual(DEFAULT_CONFIG["night"]["loc"], "zip")

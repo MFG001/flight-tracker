@@ -49,7 +49,7 @@ except ImportError:
     from server.backlight import list_nodes, write_nodes
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "FlightTracker/1.0.20 (personal flight display; Maverick Field Gear)"
+USER_AGENT = "FlightTracker/1.0.21 (personal flight display; Maverick Field Gear)"
 TILE_LIMIT = 2_000_000
 FEED_LIMIT = 6_000_000
 
@@ -124,6 +124,8 @@ class App:
         self.auth_path = self.config_path.with_name("auth.json")
         self.hotspot_path = self.config_path.with_name("hotspot.json")
         self.started = time.monotonic()
+        # 1.0.21: last time the round screen's page checked in (kiosk.sh watchdog).
+        self.kiosk_seen: float | None = None
         self.lock = threading.Lock()
         self.sample = json.loads(self.sample_path.read_text(encoding="utf-8"))["aircraft"]
         self.config = self._load_config()
@@ -141,6 +143,13 @@ class App:
         self.backlight_ok = False
         self._applied_brightness = None
         self.apply_effective_brightness()
+
+    def kiosk_age(self) -> float | None:
+        """Seconds since the round screen's page last checked in, or None if it never did."""
+        seen = self.kiosk_seen
+        if seen is None:
+            return None
+        return round(max(0.0, time.monotonic() - seen), 1)
 
     def _load_config(self) -> dict[str, Any]:
         example = ROOT / "data" / "config.example.json"
@@ -1188,7 +1197,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def log_message(self, fmt: str, *args: Any) -> None:
             line = fmt % args
-            if "/api/tiles/" in line or "/api/weather/" in line or "/api/aircraft" in line or "/api/controls" in line:
+            if "/api/tiles/" in line or "/api/kiosk/ping" in line or "/api/weather/" in line or "/api/aircraft" in line or "/api/controls" in line:
                 return
             print(f"{self.address_string()} {line}", flush=True)
 
@@ -1231,10 +1240,15 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             if self.server.server_address[1] == 80 and path in ("", "/"):
                 self._file(ROOT / "setup" / "index.html", "text/html; charset=utf-8")
                 return
+            if path == "/api/kiosk/ping":
+                app.kiosk_seen = time.monotonic()
+                self._json({"ok": True})
+                return
             if path == "/api/health":
                 self._json(
                     {
                         "ok": True,
+                        "kioskAge": app.kiosk_age(),
                         "version": running_version(),
                         "demoLock": app.force_demo,
                         "gpioError": app.gpio.last_error,

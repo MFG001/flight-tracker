@@ -4,8 +4,24 @@
 # Pi 4 / Trixie / Waveshare 4inch DSI LCD (C): Chromium drew a plain white
 # page with GPU rendering on, so GPU and GPU compositing are off by default.
 # Set FLIGHT_TRACKER_GPU=1 to turn them back on.
+#
+# 1.0.21 (white screen at a new location): Chromium opens a local start page
+# (scripts/kiosk-boot.html) instead of the server URL. If the display server
+# was not answering yet, Chromium used to show its own white error page, and
+# Chromium does not reload that page while the unit has no network, which is
+# exactly the case at a new location before Wi-Fi is set up. The start page
+# needs no server or network and opens the radar or setup screen as soon as
+# the server answers. A watchdog then restarts Chromium if the server is up
+# but the round screen's page stops checking in (/api/kiosk/ping).
 set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 url="${FLIGHT_TRACKER_URL:-http://127.0.0.1:8741/?kiosk=1}"
+boot_page="${FLIGHT_TRACKER_BOOT_PAGE:-${here}/scripts/kiosk-boot.html}"
+watchdog="${FLIGHT_TRACKER_WATCHDOG:-1}"
+watch_grace="${FLIGHT_TRACKER_WATCHDOG_GRACE:-120}"
+watch_stale="${FLIGHT_TRACKER_WATCHDOG_STALE:-90}"
+watch_every="${FLIGHT_TRACKER_WATCHDOG_EVERY:-10}"
+watch_misses="${FLIGHT_TRACKER_WATCHDOG_MISSES:-3}"
 config="${FLIGHT_TRACKER_CONFIG:-/etc/flight-tracker/config.json}"
 wait_seconds="${FLIGHT_TRACKER_DISPLAY_WAIT:-40}"
 health_url="${FLIGHT_TRACKER_HEALTH_URL:-http://127.0.0.1:8741/api/health}"
@@ -114,8 +130,9 @@ if [[ "$health_wait" != "0" ]]; then
     # 1.0.16 exited here, so Chromium never opened and the panel stayed
     # white (compositor/backlight only) after an OTA when /api/health was
     # late or the display server was still waiting for network-online.
-    # Open the glass anyway; loadDisplay() retries until the server answers.
-    echo "The display server is not answering at ${health_url}; opening the glass anyway so it can retry." >&2
+    # Open the screen anyway. The local start page keeps checking and opens
+    # the display as soon as the server answers.
+    echo "The display server is not answering at ${health_url}; opening the screen anyway so it can retry." >&2
   fi
 fi
 
@@ -142,7 +159,6 @@ if [[ -S "${XDG_RUNTIME_DIR}/wayland-0" ]]; then
   args+=(--ozone-platform=wayland --enable-features=UseOzonePlatform)
   # Rotate the panel (display.rotation, default 270 for the 4inch DSI LCD C).
   # kanshi normally does this at login; this covers a missing kanshi config.
-  here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   if command -v wlr-randr >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     read -r out_name transform < <(python3 "$here/server/display_setup.py" --config "$config" --print-transform 2>/dev/null || echo "DSI-1 270") || true
     if [[ "$out_name" =~ ^[A-Za-z0-9_.-]+$ && "$transform" =~ ^(normal|90|180|270)$ ]]; then
@@ -158,4 +174,69 @@ else
   fi
 fi
 
-exec "$chrome" "${args[@]}" "$url"
+# Start on the local page so a late server never leaves Chromium on its own
+# error page. Fall back to the server URL if the file is missing.
+start_url="$url"
+if [[ -n "$boot_page" && -f "$boot_page" ]] && command -v python3 >/dev/null 2>&1; then
+  start_url="$(python3 -c 'import sys, urllib.parse
+from pathlib import Path
+page = Path(sys.argv[1]).resolve().as_uri()
+print(page + "?next=" + urllib.parse.quote(sys.argv[2], safe=":/?="))' "$boot_page" "$url" 2>/dev/null || printf '%s' "$url")"
+fi
+
+# ok: the page checked in recently. stale: the server answers but the page
+# has not checked in. unknown: the server is down, busy, or too old to say.
+kiosk_state() {
+  python3 - "$health_url" "$watch_stale" << 'PY'
+import json, sys, urllib.request
+url, stale = sys.argv[1], float(sys.argv[2])
+try:
+    with urllib.request.urlopen(url, timeout=3) as response:
+        body = json.loads(response.read(65536).decode("utf-8"))
+except Exception:
+    print("unknown")
+    sys.exit(0)
+if not isinstance(body, dict) or body.get("ok") is not True or "kioskAge" not in body:
+    print("unknown")
+    sys.exit(0)
+age = body.get("kioskAge")
+print("stale" if age is None or float(age) > stale else "ok")
+PY
+}
+
+"$chrome" "${args[@]}" "$start_url" &
+chrome_pid=$!
+stop_chrome() {
+  kill -TERM "$chrome_pid" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$chrome_pid" 2>/dev/null || return 0
+    sleep 0.5
+  done
+  kill -KILL "$chrome_pid" 2>/dev/null || true
+}
+trap 'stop_chrome; exit 0' TERM INT
+
+if [[ "$watchdog" != "0" ]] && command -v python3 >/dev/null 2>&1; then
+  launched="$(date +%s)"
+  misses=0
+  while kill -0 "$chrome_pid" 2>/dev/null; do
+    sleep "$watch_every" &
+    wait $! || true
+    kill -0 "$chrome_pid" 2>/dev/null || break
+    now="$(date +%s)"
+    (( now - launched < watch_grace )) && continue
+    case "$(kiosk_state)" in
+      stale) misses=$((misses + 1)) ;;
+      *) misses=0 ;;
+    esac
+    if (( misses >= watch_misses )); then
+      echo "The display server is up, but the round screen has not checked in for over ${watch_stale}s. Restarting the browser." >&2
+      stop_chrome
+      wait "$chrome_pid" 2>/dev/null || true
+      exit 1
+    fi
+  done
+fi
+status=0
+wait "$chrome_pid" || status=$?
+exit "$status"

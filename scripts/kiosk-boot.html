@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#050607" />
+<title>Flight Tracker by Maverick Field Gear</title>
+<!--
+  1.0.21: local start page for the round screen. kiosk.sh opens this file
+  first, so Chromium never shows its own white "This site can't be reached"
+  page when the display server is late. That page does not reload itself
+  while the unit has no network (a new location before Wi-Fi is set up).
+  This page needs nothing from the server or the internet. It checks the
+  display server every second and opens the radar or setup screen as soon
+  as the server answers.
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #050607; color: #e7eef4;
+    font-family: "IBM Plex Sans", "Segoe UI", sans-serif; }
+  body { display: grid; place-items: center; }
+  .disc { width: min(100vw, 100vh); height: min(100vw, 100vh); border-radius: 50%;
+    background: radial-gradient(circle at 50% 40%, #1c2833, #05070a 68%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .copy { width: 62%; }
+  .kicker { margin: 0; color: #e8a23a; font-size: 12px; letter-spacing: 0.24em; font-weight: 600; }
+  h1 { margin: 6px 0 4px; font-size: 30px; letter-spacing: 0.04em; font-weight: 600; }
+  #state { margin: 10px 0 0; font-size: 14px; letter-spacing: 0.12em; color: #e7eef4; }
+  #hint { margin: 10px 0 0; font-size: 12px; line-height: 1.45; color: #9aabba; min-height: 3em; }
+  .dots { display: inline-block; width: 1.4em; text-align: left; }
+</style>
+</head>
+<body>
+<div class="disc">
+  <div class="copy">
+    <p class="kicker">MAVERICK FIELD GEAR</p>
+    <h1>Flight Tracker</h1>
+    <p id="state">STARTING<span class="dots" id="dots"></span></p>
+    <p id="hint"></p>
+  </div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var DEFAULT_NEXT = "http://127.0.0.1:8741/?kiosk=1";
+  function pick(raw) {
+    // Only ever open the local display server.
+    try {
+      var url = new URL(raw || DEFAULT_NEXT);
+      if (url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost")) return url;
+    } catch (e) {}
+    return new URL(DEFAULT_NEXT);
+  }
+  var params = new URLSearchParams(location.search);
+  var next = pick(params.get("next"));
+  var health = next.origin + "/api/health";
+  var started = Date.now();
+  var dots = document.getElementById("dots");
+  var hint = document.getElementById("hint");
+  var tick = 0;
+  var leaving = false;
+  window.__ftBootPage = true;
+
+  function hintFor(seconds) {
+    if (seconds >= 180) return "Still starting. If this screen stays for more than 5 minutes, unplug the unit for 10 seconds and plug it back in.";
+    if (seconds >= 45) return "Still starting. The radar, or the Wi-Fi setup screen at a new location, opens here on its own.";
+    return "";
+  }
+
+  function go() {
+    if (leaving) return;
+    leaving = true;
+    window.__ftBootNext = next.href;
+    location.replace(next.href);
+  }
+
+  function probe() {
+    if (leaving) return;
+    tick += 1;
+    dots.textContent = ".".repeat(tick % 4);
+    hint.textContent = hintFor((Date.now() - started) / 1000);
+    var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 1500);
+    // no-cors: this page is a local file, so the answer is opaque, but the
+    // promise only resolves when the server accepted the connection.
+    fetch(health + "?boot=" + Date.now(), { mode: "no-cors", cache: "no-store", signal: ctrl ? ctrl.signal : undefined })
+      .then(function () { clearTimeout(timer); go(); })
+      .catch(function () { clearTimeout(timer); setTimeout(probe, 1000); });
+  }
+  probe();
+})();
+</script>
+</body>
+</html>

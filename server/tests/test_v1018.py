@@ -25,7 +25,7 @@ class VersionPinTests(unittest.TestCase):
 class FeaturePresenceTests(unittest.TestCase):
     def test_kiosk_opens_when_health_is_late(self) -> None:
         kiosk = (ROOT / "scripts/kiosk.sh").read_text()
-        self.assertIn("opening the glass anyway", kiosk)
+        self.assertIn("opening the screen anyway", kiosk)
         self.assertIn("/api/health", kiosk)
 
     def test_wifi_service_does_not_wait_for_the_display_server(self) -> None:

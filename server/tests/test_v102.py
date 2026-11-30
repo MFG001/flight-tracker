@@ -83,7 +83,8 @@ class KioskScriptTests(unittest.TestCase):
         self.assertIn("--hide-crash-restore-bubble", args)
         self.assertIn("--no-first-run", args)
         self.assertIn("--no-default-browser-check", args)
-        self.assertIn("http://127.0.0.1:8741/?kiosk=1", args)
+        # 1.0.21: Chromium opens the local start page, which carries the display URL.
+        self.assertTrue(any(a.endswith("kiosk-boot.html?next=http://127.0.0.1:8741/?kiosk=1") for a in args), args)
 
     def test_gpu_can_be_turned_back_on(self) -> None:
         args, _, _ = self.run_kiosk(gpu="1")

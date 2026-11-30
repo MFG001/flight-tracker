@@ -1715,11 +1715,29 @@ async function loadDisplay(): Promise<boolean> {
   }
 }
 
+/**
+ * 1.0.21: tell the display server this page is up. kiosk.sh restarts
+ * Chromium when the server answers but the round screen has not checked in
+ * for a while (a browser error page or a blank page), so the screen
+ * recovers without a power cycle. A plain timer, not a frame callback, so a
+ * blanked or dimmed screen does not look like a stuck one.
+ */
+function startKioskHeartbeat(): void {
+  if (!kiosk || captureMode) return;
+  const beat = () => {
+    void fetch("/api/kiosk/ping", { cache: "no-store" }).catch(() => undefined);
+  };
+  beat();
+  window.setInterval(beat, 5000);
+  document.addEventListener("visibilitychange", beat);
+}
+
 async function boot(): Promise<void> {
   if (params.get("sheet") === "1") {
     buildSheet();
     return;
   }
+  startKioskHeartbeat();
   buildChrome();
   bindInput();
   resize();

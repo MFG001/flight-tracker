@@ -132,7 +132,7 @@ class KioskBootTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("not answering", result.stderr)
-        self.assertIn("opening the glass anyway", result.stderr)
+        self.assertIn("opening the screen anyway", result.stderr)
         self.assertIn("http://127.0.0.1:8741/?kiosk=1", (tmp / "chrome-args").read_text())
 
     def test_missing_display_does_not_open_chromium(self) -> None:
