@@ -49,7 +49,7 @@ That script:
 - keeps settings in `/etc/flight-tracker/config.json` (created from the example on first install)
 - caches tiles in `/var/cache/flight-tracker`
 - enables `flight-tracker.service` (the local server on port 8741)
-- enables `flight-tracker-kiosk.service` (Chromium fullscreen on `?kiosk=1`). Chromium first opens the local start page `scripts/kiosk-boot.html`, which needs no server or network and opens the display as soon as `/api/health` answers. A watchdog in `scripts/kiosk.sh` restarts Chromium when the server answers but the page has not called `/api/kiosk/ping` for 90 seconds (`kioskAge` in `/api/health`).
+- enables `flight-tracker-kiosk.service` (Chromium fullscreen on `?kiosk=1`). Chromium first opens the local start page `scripts/kiosk-boot.html`, which needs no server or network and opens the display as soon as `/api/health` answers. A watchdog in `scripts/kiosk.sh` restarts Chromium when the server answers but the page has not called `/api/kiosk/ping` for 90 seconds (`kioskAge` in `/api/health`). 1.0.22 keeps the panel from being powered off while the kiosk is on, turns off Chromium background timer throttling, and reopens the browser at once on the dark start page if a restart is still needed. `/api/health` also reports browser restarts and uptime for the setup page.
 - appends the 4inch DSI LCD (C) overlay for a Pi 4 when no Waveshare DSI overlay is already there
 - sets the hostname to `flighttracker` and enables Avahi
 - allows backlight, Wi-Fi helper, and kiosk restart through sudoers

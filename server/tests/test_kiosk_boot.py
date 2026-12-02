@@ -64,6 +64,7 @@ class KioskBootTests(unittest.TestCase):
             "FLIGHT_TRACKER_CONFIG": str(tmp / "config.json"),
             "FLIGHT_TRACKER_DISPLAY_WAIT": display_wait,
             "FLIGHT_TRACKER_HEALTH_WAIT": health_wait,
+            "FLIGHT_TRACKER_KEEP_OPEN": "0",
             "HOME": str(home or tmp),
         }
         if health_url:

@@ -1719,8 +1719,12 @@ async function loadDisplay(): Promise<boolean> {
  * 1.0.21: tell the display server this page is up. kiosk.sh restarts
  * Chromium when the server answers but the round screen has not checked in
  * for a while (a browser error page or a blank page), so the screen
- * recovers without a power cycle. A plain timer, not a frame callback, so a
- * blanked or dimmed screen does not look like a stuck one.
+ * recovers without a power cycle.
+ *
+ * 1.0.22: also take a screen wake lock so the desktop does not power off
+ * the panel, and send the ping from a worker so a busy or hidden main
+ * thread is less likely to miss a check-in. The kiosk is also started
+ * with Chromium flags that turn off background timer throttling.
  */
 function startKioskHeartbeat(): void {
   if (!kiosk || captureMode) return;
@@ -1730,6 +1734,25 @@ function startKioskHeartbeat(): void {
   beat();
   window.setInterval(beat, 5000);
   document.addEventListener("visibilitychange", beat);
+  try {
+    const src = "setInterval(function () { fetch('/api/kiosk/ping', { cache: 'no-store' }).catch(function () {}); }, 5000);";
+    new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+  } catch {
+    // Workers can be missing; the timer above still runs.
+  }
+  const lock = async () => {
+    const api = (navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<unknown> } }).wakeLock;
+    if (!api || document.visibilityState !== "visible") return;
+    try {
+      await api.request("screen");
+    } catch {
+      // The browser or compositor may not support a wake lock.
+    }
+  };
+  void lock();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void lock();
+  });
 }
 
 async function boot(): Promise<void> {

@@ -49,7 +49,7 @@ except ImportError:
     from server.backlight import list_nodes, write_nodes
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "FlightTracker/1.0.21 (personal flight display; Maverick Field Gear)"
+USER_AGENT = "FlightTracker/1.0.22 (personal flight display; Maverick Field Gear)"
 TILE_LIMIT = 2_000_000
 FEED_LIMIT = 6_000_000
 
@@ -126,6 +126,10 @@ class App:
         self.started = time.monotonic()
         # 1.0.21: last time the round screen's page checked in (kiosk.sh watchdog).
         self.kiosk_seen: float | None = None
+        # 1.0.22: how often the kiosk reopened the browser since this process started.
+        self.kiosk_restarts = 0
+        self.kiosk_last_restart: float | None = None
+        self.kiosk_last_reason = ""
         self.lock = threading.Lock()
         self.sample = json.loads(self.sample_path.read_text(encoding="utf-8"))["aircraft"]
         self.config = self._load_config()
@@ -144,12 +148,39 @@ class App:
         self._applied_brightness = None
         self.apply_effective_brightness()
 
+    KIOSK_REASONS = {
+        "no-check-in": "The round screen had not checked in, so the browser was restarted.",
+        "browser-exited": "The browser exited, so it was opened again.",
+    }
+
     def kiosk_age(self) -> float | None:
         """Seconds since the round screen's page last checked in, or None if it never did."""
         seen = self.kiosk_seen
         if seen is None:
             return None
         return round(max(0.0, time.monotonic() - seen), 1)
+
+    def record_kiosk_event(self, reason: str) -> tuple[dict[str, object], int]:
+        """Record a browser restart from kiosk.sh. Only known reasons are stored."""
+        key = str(reason or "")
+        if key not in self.KIOSK_REASONS:
+            return {"error": "Unknown reason"}, 400
+        self.kiosk_restarts += 1
+        self.kiosk_last_restart = time.monotonic()
+        self.kiosk_last_reason = key
+        return {"ok": True, **self.kiosk_status()}, 200
+
+    def kiosk_status(self) -> dict[str, object]:
+        last = None
+        if self.kiosk_last_restart is not None:
+            last = round(max(0.0, time.monotonic() - self.kiosk_last_restart), 1)
+        return {
+            "kioskAge": self.kiosk_age(),
+            "kioskRestarts": self.kiosk_restarts,
+            "kioskLastRestartAge": last,
+            "kioskLastReason": self.KIOSK_REASONS.get(self.kiosk_last_reason, ""),
+            "uptime": round(max(0.0, time.monotonic() - self.started), 1),
+        }
 
     def _load_config(self) -> dict[str, Any]:
         example = ROOT / "data" / "config.example.json"
@@ -1197,7 +1228,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def log_message(self, fmt: str, *args: Any) -> None:
             line = fmt % args
-            if "/api/tiles/" in line or "/api/kiosk/ping" in line or "/api/weather/" in line or "/api/aircraft" in line or "/api/controls" in line:
+            if "/api/tiles/" in line or "/api/kiosk/ping" in line or "/api/kiosk/event" in line or "/api/weather/" in line or "/api/aircraft" in line or "/api/controls" in line:
                 return
             print(f"{self.address_string()} {line}", flush=True)
 
@@ -1245,17 +1276,16 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self._json({"ok": True})
                 return
             if path == "/api/health":
-                self._json(
-                    {
-                        "ok": True,
-                        "kioskAge": app.kiosk_age(),
-                        "version": running_version(),
-                        "demoLock": app.force_demo,
-                        "gpioError": app.gpio.last_error,
-                        "backlightNodes": app.backlight_nodes(),
-                        "backlightOk": app.backlight_ok,
-                    }
-                )
+                health = {
+                    "ok": True,
+                    "version": running_version(),
+                    "demoLock": app.force_demo,
+                    "gpioError": app.gpio.last_error,
+                    "backlightNodes": app.backlight_nodes(),
+                    "backlightOk": app.backlight_ok,
+                }
+                health.update(app.kiosk_status())
+                self._json(health)
                 return
             if path == "/api/config":
                 self._json(app.snapshot())
@@ -1401,6 +1431,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             if parsed.path == "/api/activity":
                 app.touch_activity()
                 self._json({"ok": True})
+                return
+            if parsed.path == "/api/kiosk/event":
+                body, status = app.record_kiosk_event(str((payload or {}).get("reason") or ""))
+                self._json(body, status)
                 return
             if parsed.path == "/api/updates/check":
                 self._json(app.check_updates())

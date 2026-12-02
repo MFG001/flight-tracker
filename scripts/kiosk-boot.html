@@ -87,6 +87,9 @@
       .catch(function () { clearTimeout(timer); setTimeout(probe, 1000); });
   }
   probe();
+  if (navigator.wakeLock && document.visibilityState === "visible") {
+    navigator.wakeLock.request("screen").catch(function () {});
+  }
 })();
 </script>
 </body>

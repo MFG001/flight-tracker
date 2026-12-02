@@ -13,6 +13,16 @@
 # needs no server or network and opens the radar or setup screen as soon as
 # the server answers. A watchdog then restarts Chromium if the server is up
 # but the round screen's page stops checking in (/api/kiosk/ping).
+#
+# 1.0.22 (white screen after the unit sits idle): Raspberry Pi OS can blank
+# the panel after a few minutes with no touch (swayidle + wlopm). On this
+# round DSI screen that blank often looks like a plain white page. With the
+# output off, Chromium also treats the page as hidden and can stop its
+# timers, so the 1.0.21 watchdog then killed the browser and left the
+# desktop or a white Chromium frame on screen for several seconds. This
+# build keeps the panel on, keeps those timers running, and if the browser
+# must restart it does so at once on a dark start page, without exiting
+# to systemd.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 url="${FLIGHT_TRACKER_URL:-http://127.0.0.1:8741/?kiosk=1}"
@@ -22,6 +32,7 @@ watch_grace="${FLIGHT_TRACKER_WATCHDOG_GRACE:-120}"
 watch_stale="${FLIGHT_TRACKER_WATCHDOG_STALE:-90}"
 watch_every="${FLIGHT_TRACKER_WATCHDOG_EVERY:-10}"
 watch_misses="${FLIGHT_TRACKER_WATCHDOG_MISSES:-3}"
+keep_open="${FLIGHT_TRACKER_KEEP_OPEN:-1}"
 config="${FLIGHT_TRACKER_CONFIG:-/etc/flight-tracker/config.json}"
 wait_seconds="${FLIGHT_TRACKER_DISPLAY_WAIT:-40}"
 health_url="${FLIGHT_TRACKER_HEALTH_URL:-http://127.0.0.1:8741/api/health}"
@@ -144,7 +155,11 @@ args=(
   --hide-crash-restore-bubble
   --no-first-run
   --no-default-browser-check
-  --disable-features=TranslateUI
+  --disable-features=TranslateUI,IntensiveWakeUpThrottling,CalculateNativeWinOcclusion
+  --disable-background-timer-throttling
+  --disable-backgrounding-occluded-windows
+  --disable-renderer-backgrounding
+  --default-background-color=0xFF050607
   --check-for-update-interval=31536000
   --autoplay-policy=no-user-gesture-required
   --password-store=basic
@@ -173,6 +188,49 @@ else
     xset s noblank || true
   fi
 fi
+
+# Keep the panel powered on while the kiosk is running. raspi-config Screen
+# Blanking starts swayidle, which runs wlopm --off after about 10 minutes
+# with no touch. That power-off is what shows as a white screen on this DSI
+# panel. Pausing swayidle is reversed when the kiosk exits; the user's
+# setting is not changed.
+blanking_paused=0
+pause_screen_blanking() {
+  if command -v wlopm >/dev/null 2>&1; then
+    wlopm --on '*' >/dev/null 2>&1 || true
+  fi
+  if command -v pgrep >/dev/null 2>&1 && pgrep -x swayidle >/dev/null 2>&1; then
+    if pkill -STOP -x swayidle >/dev/null 2>&1; then
+      blanking_paused=1
+      echo "Paused desktop screen blanking while the kiosk is on." >&2
+    fi
+  fi
+}
+resume_screen_blanking() {
+  if [[ "$blanking_paused" -eq 1 ]]; then
+    pkill -CONT -x swayidle >/dev/null 2>&1 || true
+    blanking_paused=0
+  fi
+}
+pause_screen_blanking
+
+# Tell the display server the browser was restarted, so the setup page can
+# show it. Failures are ignored; a missing server must not block the screen.
+record_kiosk_event() {
+  local reason="$1"
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$health_url" "$reason" << 'PY' >/dev/null 2>&1 || true
+import json, sys, urllib.error, urllib.request
+health, reason = sys.argv[1], sys.argv[2]
+event = health.rsplit("/", 1)[0] + "/kiosk/event" if health.endswith("/api/health") else "http://127.0.0.1:8741/api/kiosk/event"
+data = json.dumps({"reason": reason}).encode()
+req = urllib.request.Request(event, data=data, method="POST", headers={"Content-Type": "application/json"})
+try:
+    urllib.request.urlopen(req, timeout=2).read()
+except Exception:
+    pass
+PY
+}
 
 # Start on the local page so a late server never leaves Chromium on its own
 # error page. Fall back to the server URL if the file is missing.
@@ -204,9 +262,14 @@ print("stale" if age is None or float(age) > stale else "ok")
 PY
 }
 
-"$chrome" "${args[@]}" "$start_url" &
-chrome_pid=$!
+# Restart Chromium in this process. Exiting for systemd adds a multi-second
+# gap where the desktop (often a light or white frame) is on screen.
+start_chrome() {
+  "$chrome" "${args[@]}" "$start_url" &
+  chrome_pid=$!
+}
 stop_chrome() {
+  [[ -n "${chrome_pid:-}" ]] || return 0
   kill -TERM "$chrome_pid" 2>/dev/null || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     kill -0 "$chrome_pid" 2>/dev/null || return 0
@@ -214,29 +277,60 @@ stop_chrome() {
   done
   kill -KILL "$chrome_pid" 2>/dev/null || true
 }
-trap 'stop_chrome; exit 0' TERM INT
 
-if [[ "$watchdog" != "0" ]] && command -v python3 >/dev/null 2>&1; then
+stopping=0
+on_stop() {
+  stopping=1
+  stop_chrome
+  resume_screen_blanking
+  exit 0
+}
+trap on_stop TERM INT
+
+# 1.0.22: keep the kiosk process running and reopen Chromium at once, both
+# when the watchdog fires and when Chromium exits on its own.
+while [[ "$stopping" -eq 0 ]]; do
+  start_chrome
   launched="$(date +%s)"
   misses=0
-  while kill -0 "$chrome_pid" 2>/dev/null; do
-    sleep "$watch_every" &
-    wait $! || true
-    kill -0 "$chrome_pid" 2>/dev/null || break
-    now="$(date +%s)"
-    (( now - launched < watch_grace )) && continue
-    case "$(kiosk_state)" in
-      stale) misses=$((misses + 1)) ;;
-      *) misses=0 ;;
-    esac
-    if (( misses >= watch_misses )); then
-      echo "The display server is up, but the round screen has not checked in for over ${watch_stale}s. Restarting the browser." >&2
-      stop_chrome
-      wait "$chrome_pid" 2>/dev/null || true
-      exit 1
+  if [[ "$watchdog" != "0" ]] && command -v python3 >/dev/null 2>&1; then
+    while kill -0 "$chrome_pid" 2>/dev/null; do
+      sleep "$watch_every" &
+      wait $! || true
+      [[ "$stopping" -eq 0 ]] || break
+      kill -0 "$chrome_pid" 2>/dev/null || break
+      now="$(date +%s)"
+      (( now - launched < watch_grace )) && continue
+      case "$(kiosk_state)" in
+        stale) misses=$((misses + 1)) ;;
+        *) misses=0 ;;
+      esac
+      if (( misses >= watch_misses )); then
+        echo "The display server is up, but the round screen has not checked in for over ${watch_stale}s. Restarting the browser." >&2
+        record_kiosk_event "no-check-in"
+        stop_chrome
+        wait "$chrome_pid" 2>/dev/null || true
+        chrome_pid=""
+        break
+      fi
+    done
+  fi
+  if [[ -n "${chrome_pid:-}" ]]; then
+    status=0
+    wait "$chrome_pid" || status=$?
+    chrome_pid=""
+    if [[ "$keep_open" != "1" ]]; then
+      resume_screen_blanking
+      exit "$status"
     fi
-  done
-fi
-status=0
-wait "$chrome_pid" || status=$?
-exit "$status"
+    if [[ "$stopping" -eq 0 ]]; then
+      echo "The browser exited (${status}). Opening it again." >&2
+      record_kiosk_event "browser-exited"
+    fi
+  fi
+  [[ "$stopping" -eq 0 ]] || break
+  # Brief pause so a crash loop cannot pin the CPU, but no systemd delay.
+  sleep 0.5
+done
+resume_screen_blanking
+exit 0

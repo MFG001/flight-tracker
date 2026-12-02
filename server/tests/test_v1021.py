@@ -100,6 +100,7 @@ class KioskHarness(unittest.TestCase):
             "FLIGHT_TRACKER_CONFIG": str(tmp / "config.json"),
             "FLIGHT_TRACKER_DISPLAY_WAIT": "1",
             "FLIGHT_TRACKER_HEALTH_WAIT": "0",
+            "FLIGHT_TRACKER_KEEP_OPEN": "0",
         }
         env.update(extra)
         return env, tmp
@@ -149,22 +150,25 @@ class WatchdogTests(KioskHarness):
     def run_watchdog(self, health: FakeHealth | None, *, wait: float) -> tuple[subprocess.Popen, str, Path]:
         url = health.url if health else "http://127.0.0.1:9/api/health"
         env, tmp = self.kiosk_env(
-            f"echo $$ > {{tmp}}/chrome-pid\nexec sleep 60\n".replace("{tmp}", "__TMP__"),
+            f"echo $$ >> {{tmp}}/chrome-launches\necho $$ > {{tmp}}/chrome-pid\nexec sleep 60\n".replace("{tmp}", "__TMP__"),
             FLIGHT_TRACKER_HEALTH_URL=url,
             FLIGHT_TRACKER_WATCHDOG_GRACE="0",
             FLIGHT_TRACKER_WATCHDOG_EVERY="0.2",
             FLIGHT_TRACKER_WATCHDOG_MISSES="2",
             FLIGHT_TRACKER_WATCHDOG_STALE="30",
+            FLIGHT_TRACKER_KEEP_OPEN="1",
         )
         chrome = tmp / "bin" / "chromium"
         chrome.write_text(chrome.read_text().replace("__TMP__", str(tmp)), encoding="utf-8")
-        proc = subprocess.Popen(["bash", str(ROOT / "scripts/kiosk.sh")], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        err_handle = (tmp / "kiosk.err").open("w")
+        self.addCleanup(err_handle.close)
+        proc = subprocess.Popen(["bash", str(ROOT / "scripts/kiosk.sh")], env=env, stdout=subprocess.DEVNULL, stderr=err_handle, text=True)
         def _reap() -> None:
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=10)
-            proc.stdout.close()
-            proc.stderr.close()
+            if proc.stderr:
+                proc.stderr.close()
 
         self.addCleanup(_reap)
         try:
@@ -181,22 +185,27 @@ class WatchdogTests(KioskHarness):
             return False
         return True
 
+    def launch_count(self, tmp: Path) -> int:
+        path = tmp / "chrome-launches"
+        if not path.is_file():
+            return 0
+        return len([line for line in path.read_text().splitlines() if line.strip()])
+
     def test_restarts_the_browser_when_the_page_never_checks_in(self) -> None:
         health = FakeHealth({"ok": True, "version": "1.0.21", "kioskAge": None})
         self.addCleanup(health.close)
-        proc, _url, tmp = self.run_watchdog(health, wait=20)
-        self.assertIsNotNone(proc.returncode, "kiosk.sh should exit so systemd starts it again")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("has not checked in", proc.stderr.read())
-        time.sleep(0.3)
-        self.assertFalse(self.chrome_alive(tmp))
+        proc, _url, tmp = self.run_watchdog(health, wait=4)
+        self.assertIsNone(proc.returncode, "kiosk.sh must stay up and reopen the browser itself")
+        self.assertGreaterEqual(self.launch_count(tmp), 2)
+        self.assertIn("has not checked in", (tmp / "kiosk.err").read_text())
 
     def test_restarts_the_browser_when_the_page_stops_checking_in(self) -> None:
         health = FakeHealth({"ok": True, "version": "1.0.21", "kioskAge": 300.0})
         self.addCleanup(health.close)
-        proc, _url, _tmp = self.run_watchdog(health, wait=20)
-        self.assertIsNotNone(proc.returncode)
-        self.assertNotEqual(proc.returncode, 0)
+        proc, _url, tmp = self.run_watchdog(health, wait=4)
+        self.assertIsNone(proc.returncode, "kiosk.sh must stay up and reopen the browser itself")
+        self.assertGreaterEqual(self.launch_count(tmp), 2)
+        self.assertIn("has not checked in", (tmp / "kiosk.err").read_text())
 
     def test_leaves_a_healthy_screen_alone_and_stops_cleanly(self) -> None:
         health = FakeHealth({"ok": True, "version": "1.0.21", "kioskAge": 2.0})
@@ -278,12 +287,10 @@ class DisplayPageTests(unittest.TestCase):
             head = page.read_text().split("</head>")[0]
             self.assertIn("<style>html, body { background: #050607; }</style>", head)
 
-    def test_version_is_1_0_21(self) -> None:
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.0.21")
-        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], "1.0.21")
-        lock = json.loads((ROOT / "package-lock.json").read_text())
-        self.assertEqual((lock["version"], lock["packages"][""]["version"]), ("1.0.21", "1.0.21"))
-        self.assertIn("FlightTracker/1.0.21 ", (ROOT / "server/flighttracker.py").read_text())
+    def test_version_is_at_least_1021(self) -> None:
+        # 1.0.22 moved on; test_v1022 pins the exact number.
+        version = (ROOT / "VERSION").read_text().strip()
+        self.assertGreaterEqual(tuple(int(x) for x in version.split(".")), (1, 0, 21))
 
 
 @unittest.skipUnless(shutil.which("google-chrome") or shutil.which("chromium"), "Chromium is not installed")

@@ -62,6 +62,7 @@ class KioskScriptTests(unittest.TestCase):
             "FLIGHT_TRACKER_CONFIG": str(tmp / "config.json"),
             "FLIGHT_TRACKER_DISPLAY_WAIT": "1",
             "FLIGHT_TRACKER_HEALTH_WAIT": "0",
+            "FLIGHT_TRACKER_KEEP_OPEN": "0",
             "HOME": str(tmp),
         }
         if gpu:

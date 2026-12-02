@@ -469,6 +469,7 @@
             <button id="restart" type="button">RESTART DISPLAY</button>
             <button id="reset" type="button">RESET DEFAULTS</button>
           </div>
+          <p id="kiosk-status" class="note">Checking the round screen…</p>
           <p id="status"></p>
         </div></form>
         <section id="weather" class="card"><div class="round-scroll">
@@ -551,6 +552,7 @@
         <section id="software" class="card"><div class="round-scroll">
           <h2>SOFTWARE</h2>
           <p id="sw-version">Currently running Version —</p>
+          <p id="sw-screen" class="note"></p>
           <p id="sw-key-badge" class="saved">✓ Signed updates, no key needed</p>
           <div id="sw-banner" class="sw-banner" data-tone="quiet" role="status" aria-live="polite" hidden>
             <p id="sw-banner-title"></p>
@@ -873,6 +875,43 @@
         await saveSlice({ watch: { enabled, tails } });
       }
 
+      function formatDuration(seconds) {
+        const n = Math.max(0, Math.round(Number(seconds) || 0));
+        if (n < 120) return n + "s";
+        if (n < 7200) return Math.round(n / 60) + " minutes";
+        const hours = Math.round(n / 360) / 10;
+        return hours + " hours";
+      }
+      function formatScreenStatus(body) {
+        if (!body || body.ok !== true) return "Round screen status is unavailable.";
+        const parts = [];
+        if (body.kioskAge == null) parts.push("The round screen has not checked in since the display server started.");
+        else parts.push("The round screen last checked in " + formatDuration(body.kioskAge) + " ago.");
+        if (typeof body.uptime === "number") parts.push("The display server has been up " + formatDuration(body.uptime) + ".");
+        const n = Number(body.kioskRestarts) || 0;
+        if (n === 0) parts.push("The browser has not been restarted by the unit since the display server started.");
+        else {
+          let line = "The browser has been restarted " + n + (n === 1 ? " time" : " times") + " since the display server started.";
+          if (typeof body.kioskLastRestartAge === "number") line += " The last restart was " + formatDuration(body.kioskLastRestartAge) + " ago.";
+          if (body.kioskLastReason) line += " " + body.kioskLastReason;
+          parts.push(line);
+        }
+        return parts.join(" ");
+      }
+      async function refreshScreenStatus() {
+        const textEl = $("kiosk-status");
+        const swEl = $("sw-screen");
+        try {
+          const body = await api("/api/health");
+          const text = formatScreenStatus(body);
+          if (textEl) textEl.textContent = text;
+          if (swEl) swEl.textContent = text;
+        } catch {
+          const text = "Round screen status is unavailable.";
+          if (textEl) textEl.textContent = text;
+          if (swEl) swEl.textContent = text;
+        }
+      }
       async function refreshHealth() {
         const body = await api("/api/receiver");
         if (!body.ok) { $("health-text").textContent = "No data"; return; }
@@ -1572,6 +1611,8 @@
         return result.detail;
       }, $("wifi-status")));
       window.setInterval(() => refreshHealth().catch(() => { $("health-text").textContent = "No data"; }), 3000);
+      void refreshScreenStatus();
+      window.setInterval(() => void refreshScreenStatus(), 3000);
 
       $("wifi-forget").addEventListener("click", () => withSave($("wifi-forget"), async () => {
         const result = await api("/api/wifi/forget", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
