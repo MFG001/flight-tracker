@@ -22,7 +22,7 @@ export const ICON_KINDS: AircraftKind[] = ["jet", "light", "rotor", "uav", "ligh
 
 const MAVERICK_PATHS: Record<Exclude<MaverickMark, "rotor" | "lighter" | "unknown">, string> = paths;
 
-/** Longest side of the source art is 92. On the glass that side is 28 px. */
+/** Longest side of the source art is 92. On the screen that side is 28 px. */
 const MAVERICK_SCALE = 28 / 92;
 
 /** Helicopter icons are drawn 22% larger than the other kinds. */
@@ -72,6 +72,94 @@ export function paintAircraftIcon(
     paintRotorBlades(ctx, options.rotorRad ?? 0, accent, dark);
   }
   ctx.restore();
+}
+
+/**
+ * 1.0.24: the same Maverick icon, painted once per nose direction into a small
+ * picture and then stamped on every frame. On the Pi every frame is drawn
+ * without the graphics chip, and tracing ~85 detailed outlines 30 times a
+ * second was the biggest cost on the screen; in busy skies the frame rate fell
+ * to about 9 a second and planes hopped. Stamping a turned picture is still
+ * slow without the graphics chip, so each direction (every 2 degrees) gets
+ * its own picture and is only moved, never turned, when stamped. Helicopters
+ * keep the live outline so their rotor still turns.
+ */
+export const SPRITE_PX = 36;
+export const SPRITE_STEP_DEG = 2;
+const sprites = new Map<string, HTMLCanvasElement | OffscreenCanvas | null>();
+
+/** Painted at the screen's own pixel size so stamping it never has to shrink it. */
+function spriteScale(): number {
+  if (typeof window === "undefined" || typeof document === "undefined") return 1;
+  const dpr = document.body?.classList.contains("kiosk") ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+  return Math.max(1, Math.round(dpr));
+}
+
+/** Nose direction rounded to the picture step, 0..359. */
+export function spriteBucket(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  const step = Math.round((((deg % 360) + 360) % 360) / SPRITE_STEP_DEG) * SPRITE_STEP_DEG;
+  return step % 360;
+}
+
+function makeSprite(
+  kind: AircraftKind,
+  options: { fill: string; military: boolean; emergency: boolean; mark?: MaverickMark },
+  deg: number,
+  scale: number,
+): HTMLCanvasElement | OffscreenCanvas | null {
+  const size = SPRITE_PX * scale;
+  let canvas: HTMLCanvasElement | OffscreenCanvas;
+  if (typeof OffscreenCanvas !== "undefined") canvas = new OffscreenCanvas(size, size);
+  else if (typeof document !== "undefined") {
+    canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+  } else return null;
+  const paint = canvas.getContext("2d") as CanvasRenderingContext2D | null;
+  if (!paint) return null;
+  paint.setTransform(scale, 0, 0, scale, size / 2, size / 2);
+  paint.rotate((deg * Math.PI) / 180);
+  paintAircraftIcon(paint, kind, "maverick", options);
+  return canvas;
+}
+
+/**
+ * Paint an aircraft at the current origin with its nose at `deg` (screen
+ * degrees, 0 = up). The context must not be turned; it may be moved.
+ */
+export function paintAircraftIconFast(
+  ctx: CanvasRenderingContext2D,
+  kind: AircraftKind,
+  set: IconSetId,
+  options: { fill: string; military: boolean; emergency: boolean; mark?: MaverickMark; rotorRad?: number },
+  deg: number,
+): void {
+  const mark = options.mark ?? markFromKind(kind);
+  if (kind === "rotor" || mark === "rotor") {
+    ctx.save();
+    ctx.rotate((deg * Math.PI) / 180);
+    paintAircraftIcon(ctx, kind, set, options);
+    ctx.restore();
+    return;
+  }
+  const scale = spriteScale();
+  const bucket = spriteBucket(deg);
+  const key = `${kind}|${mark}|${options.fill}|${options.military ? 1 : 0}|${options.emergency ? 1 : 0}|${scale}|${bucket}`;
+  let sprite = sprites.get(key);
+  if (sprite === undefined) {
+    if (sprites.size > 4000) sprites.clear();
+    sprite = makeSprite(kind, { ...options, mark }, bucket, scale);
+    sprites.set(key, sprite);
+  }
+  if (!sprite) {
+    ctx.save();
+    ctx.rotate((deg * Math.PI) / 180);
+    paintAircraftIcon(ctx, kind, set, options);
+    ctx.restore();
+    return;
+  }
+  ctx.drawImage(sprite as CanvasImageSource, -SPRITE_PX / 2, -SPRITE_PX / 2, SPRITE_PX, SPRITE_PX);
 }
 
 function markFromKind(kind: AircraftKind): MaverickMark {

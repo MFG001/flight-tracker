@@ -38,6 +38,8 @@ python3 -m unittest discover -s server/tests -v
 
 `node scripts/measure-smoothness.mjs` starts the real display server with simulated adsb.fi traffic (`scripts/sim_feed_server.py`, rate limit and cache included), opens the 720 × 720 kiosk page in Chrome the way the Pi does (software drawing, 30 fps cap), and compares every drawn frame with where each plane really is. It reports frame rate, the biggest jump, any step backward, and how far the icons are from the real positions. `--cpu 4` slows Chrome down to stand in for the Pi, and `--feed-age 2` makes the feed lag. `src/smooth.ts` moves each plane along its track between reports and blends new reports in without a jump or a step back.
 
+1.0.24 added busy, noisy skies and more measures. `--count 110` fills the scope, `--noise 0.02` adds position noise in NM, `--lag-jitter 1.2` makes adsb.fi's own answer time trail by a random amount (as the real feed does), `--mlat 0.15` makes that share of targets extra noisy, and `--replay FILE` plays back a recorded adsb.fi capture (one JSON answer per line). `--background dark --weather` draws the map the way most screens run. Besides frame rate and jumps it reports frame gaps over 50 ms, drawing time per frame, speed and sideways wobble, nose flips, label hops and blinks, and draw-order swaps; `--save FILE` keeps every frame for a closer look. A busy sky at `--cpu 6` is the closest stand-in for a Pi with a full scope.
+
 ## Install on the Pi
 
 Flash Raspberry Pi OS with a desktop (Bookworm or Trixie). Clone this repository, then:

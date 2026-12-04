@@ -2,7 +2,7 @@ import { trailAlpha } from "./trails";
 import { bearingDeg, chooseZoom, haversineNm, NM_TO_M, project } from "./geo";
 import { mapLabelIdent } from "./format";
 import { leaderAnchor, placeLabels, type Box, type LabelMemory } from "./labelplace";
-import { paintAircraftIcon, rotorAngle, type IconSetId, type MaverickMark } from "./icons";
+import { paintAircraftIconFast, rotorAngle, type IconSetId, type MaverickMark } from "./icons";
 import { formatRing, ringDistances, ringLabelMask } from "./rings";
 import type { Aircraft, BackgroundId, TileRequest, Units } from "./types";
 
@@ -105,6 +105,11 @@ export class RadarView {
     this.canvas.style.height = `${cssH}px`;
   }
 
+  /** Developer measuring only (?measure=1): where each label sits beside its icon. */
+  labelState(): [string, number, number, number][] {
+    return [...this.labelMemory].map(([id, m]) => [id, m.ox, m.oy, m.hidden ? 1 : 0]);
+  }
+
   /** Hit-test the tail-number label only (not the aircraft icon). The visual
    *  box may be shorter than a finger; the target is at least 44 px tall.
    *  Overlapping pads resolve to the nearest visual box. */
@@ -179,21 +184,16 @@ export class RadarView {
     ctx.translate(cx, cy);
     ctx.rotate((-scene.mapUpDeg * Math.PI) / 180);
     this.drawTrails(ctx, scene, zoom.z, zoom.pxPerWorldPx);
-    this.drawAircraftIcons(ctx, scene, zoom.z, zoom.pxPerWorldPx, now, false);
     ctx.restore();
+    this.drawAircraftIcons(ctx, scene, zoom.z, zoom.pxPerWorldPx, now, false, cx, cy);
 
-    this.drawRings(ctx, cx, cy, ringR, scene);
-    this.drawCompass(ctx, cx, cy, ringR, scene.mapUpDeg, scope);
+    this.drawRingsAndCompass(ctx, cx, cy, ringR, scene, scope);
     this.drawHome(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy);
     this.labelHits = [];
     this.drawSelectionLine(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy);
     this.drawLabelsAndHits(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy, ringR, now);
     if (scene.sweep) this.paintSweep(ctx, scene, now, cx, cy, ringR, zoom.z, zoom.pxPerWorldPx);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate((-scene.mapUpDeg * Math.PI) / 180);
-    this.drawAircraftIcons(ctx, scene, zoom.z, zoom.pxPerWorldPx, now, true);
-    ctx.restore();
+    this.drawAircraftIcons(ctx, scene, zoom.z, zoom.pxPerWorldPx, now, true, cx, cy);
     ctx.restore();
     ctx.restore();
     return this.plateStats;
@@ -447,7 +447,7 @@ export class RadarView {
         ctx.moveTo(a.dx, a.dy);
         ctx.lineTo(b.dx, b.dy);
         // Fades from the aircraft back to the oldest point. 1.0.3: wider and
-        // brighter so it reads on the 720 px glass at arm's length.
+        // brighter so it reads on the 720 px screen at arm's length.
         const alpha = trailAlpha(point.age).toFixed(3);
         ctx.strokeStyle = scene.style === "light" ? `rgba(20, 50, 40, ${alpha})` : `rgba(150, 255, 200, ${alpha})`;
         ctx.lineWidth = 2.2;
@@ -457,18 +457,31 @@ export class RadarView {
     ctx.restore();
   }
 
-  private drawAircraftIcons(ctx: CanvasRenderingContext2D, scene: RadarScene, z: number, pxPerWorld: number, now: number, emergencyOnly: boolean): void {
-    for (const aircraft of scene.aircraft) {
+  /**
+   * 1.0.24: icons are placed in screen pixels (moved, never turned) so the
+   * pre-turned pictures from paintAircraftIconFast can be stamped quickly.
+   */
+  private drawAircraftIcons(
+    ctx: CanvasRenderingContext2D,
+    scene: RadarScene,
+    z: number,
+    pxPerWorld: number,
+    now: number,
+    emergencyOnly: boolean,
+    cx: number,
+    cy: number,
+  ): void {
+    for (const aircraft of drawOrder(scene.aircraft, scene.selectedId)) {
       const emergency = Boolean(aircraft.emergency);
       if (emergencyOnly !== emergency) continue;
       const { dx, dy } = this.worldDelta(aircraft.lat, aircraft.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
       const dist = Math.hypot(dx, dy);
       if (!Number.isFinite(dist) || dist > this.outerRing) continue;
+      const spot = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
       ctx.save();
-      ctx.translate(dx, dy);
+      ctx.translate(spot.x, spot.y);
       // A missing or junk track draws nose-up instead of a NaN transform (which paints nothing).
       const track = typeof aircraft.track === "number" && Number.isFinite(aircraft.track) ? aircraft.track : 0;
-      ctx.rotate((track * Math.PI) / 180);
       const selected = aircraft.id === scene.selectedId;
       const flashOn = emergency && (scene.capture || Math.floor(now / 500) % 2 === 0);
       if (selected) {
@@ -484,15 +497,67 @@ export class RadarView {
         ctx.lineWidth = 1.4;
         ctx.stroke();
       }
-      paintAircraftIcon(ctx, aircraft.kind ?? "unknown", scene.iconSet, {
-        fill: flashOn ? "#e10600" : "#ffffff",
-        military: Boolean(aircraft.military) && !emergency,
-        emergency: flashOn,
-        mark: aircraft.mark as MaverickMark | undefined,
-        rotorRad: rotorAngle(now, Boolean(aircraft.ground)),
-      });
+      paintAircraftIconFast(
+        ctx,
+        aircraft.kind ?? "unknown",
+        scene.iconSet,
+        {
+          fill: flashOn ? "#e10600" : "#ffffff",
+          military: Boolean(aircraft.military) && !emergency,
+          emergency: flashOn,
+          mark: aircraft.mark as MaverickMark | undefined,
+          rotorRad: rotorAngle(now, Boolean(aircraft.ground)),
+        },
+        track - scene.mapUpDeg,
+      );
       ctx.restore();
     }
+  }
+
+  private overlay: HTMLCanvasElement | null = null;
+  private overlayKey = "";
+
+  /**
+   * 1.0.24: range rings, ring labels, compass ticks and N/E/S/W only change
+   * with the range, heading, style or the HUD, so they are painted once into
+   * a see-through picture and copied each frame. Stroking them (outlined text
+   * included) on every frame was the second-largest cost on the Pi.
+   */
+  private drawRingsAndCompass(ctx: CanvasRenderingContext2D, cx: number, cy: number, ringR: number, scene: RadarScene, scope: boolean): void {
+    const pill = this.elementBox(["rangectl"], 3);
+    const southHud = this.elementBox(["status", "clock", "metar", "attrib"], 3);
+    const boxKey = (b: Box | null) => (b ? `${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.w)},${Math.round(b.h)}` : "-");
+    const key = [
+      this.w, this.h, this.dpr, scene.style, scene.rangeNm.toFixed(4), scene.rings ?? 4, scene.mapUpDeg.toFixed(2),
+      boxKey(pill), boxKey(southHud), typeof document !== "undefined" && document.fonts ? document.fonts.status : "",
+    ].join("|");
+    if (typeof document === "undefined") {
+      this.drawRings(ctx, cx, cy, ringR, scene);
+      this.drawCompass(ctx, cx, cy, ringR, scene.mapUpDeg, scope);
+      return;
+    }
+    if (!this.overlay || this.overlayKey !== key || this.overlay.width !== this.canvas.width || this.overlay.height !== this.canvas.height) {
+      const layer = this.overlay ?? document.createElement("canvas");
+      layer.width = this.canvas.width;
+      layer.height = this.canvas.height;
+      const paint = layer.getContext("2d");
+      if (!paint) {
+        this.drawRings(ctx, cx, cy, ringR, scene);
+        this.drawCompass(ctx, cx, cy, ringR, scene.mapUpDeg, scope);
+        return;
+      }
+      paint.setTransform(1, 0, 0, 1, 0, 0);
+      paint.clearRect(0, 0, layer.width, layer.height);
+      paint.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.drawRings(paint, cx, cy, ringR, scene);
+      this.drawCompass(paint, cx, cy, ringR, scene.mapUpDeg, scope, pill, southHud);
+      this.overlay = layer;
+      this.overlayKey = key;
+    }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this.overlay, 0, 0);
+    ctx.restore();
   }
 
   private drawRings(ctx: CanvasRenderingContext2D, cx: number, cy: number, ringR: number, scene: RadarScene): void {
@@ -535,12 +600,21 @@ export class RadarView {
     ctx.restore();
   }
 
-  private drawCompass(ctx: CanvasRenderingContext2D, cx: number, cy: number, ringR: number, mapUp: number, scope: boolean): void {
+  private drawCompass(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    ringR: number,
+    mapUp: number,
+    scope: boolean,
+    pillBox?: Box | null,
+    southBox?: Box | null,
+  ): void {
     const names: Record<number, string> = { 0: "N", 90: "E", 180: "S", 270: "W" };
     const radius = Math.min(this.w, this.h) / 2;
     const safeR = radius * 0.9;
     // 1.0.13: N/S/E/W sit just outside the tick ring, between the ticks and
-    // the glass edge, still inside the safe circle. There was enough room
+    // the screen edge, still inside the safe circle. There was enough room
     // (ticks end at ringR+10, safe circle is 28px beyond the ring) so the
     // compass ring is not shrunk. The range pill covers the ring at 12
     // o'clock, but not the band outside it, so north can be drawn above
@@ -548,8 +622,8 @@ export class RadarView {
     // or the bottom status/time/METAR stack.
     const fontPx = 14;
     const letterR = cardinalRadius(ringR, safeR, fontPx);
-    const pill = this.elementBox(["rangectl"], 3);
-    const southHud = this.elementBox(["status", "clock", "metar", "attrib"], 3);
+    const pill = pillBox !== undefined ? pillBox : this.elementBox(["rangectl"], 3);
+    const southHud = southBox !== undefined ? southBox : this.elementBox(["status", "clock", "metar", "attrib"], 3);
     ctx.save();
     ctx.font = `600 ${fontPx}px "IBM Plex Sans", sans-serif`;
     ctx.textAlign = "center";
@@ -582,7 +656,20 @@ export class RadarView {
   }
 
   /** Axis-aligned box of HUD elements, in canvas pixels, or null if none are visible. */
+  private boxCache = new Map<string, { at: number; box: Box | null }>();
+
+  /** 1.0.24: HUD boxes are read from the page at most twice a second, not on every frame. */
   private elementBox(ids: string[], pad = 4): Box | null {
+    const key = `${ids.join(",")}|${pad}`;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const hit = this.boxCache.get(key);
+    if (hit && now - hit.at < 500) return hit.box;
+    const box = this.readElementBox(ids, pad);
+    this.boxCache.set(key, { at: now, box });
+    return box;
+  }
+
+  private readElementBox(ids: string[], pad = 4): Box | null {
     const canvas = this.canvas.getBoundingClientRect();
     if (canvas.width < 2 || canvas.height < 2) return null;
     const scaleX = this.w / canvas.width;
@@ -668,16 +755,13 @@ export class RadarView {
       stale: boolean;
     };
     const drafts: LabelDraft[] = [];
-    const ranked = [...scene.aircraft, ...(scene.beyond ?? [])].sort((a, b) => {
-      const da = haversineNm(scene.centerLat, scene.centerLon, a.lat, a.lon);
-      const db = haversineNm(scene.centerLat, scene.centerLon, b.lat, b.lon);
-      return da - db;
-    });
-    for (const aircraft of ranked) {
+    const ranked = [...scene.aircraft, ...(scene.beyond ?? [])]
+      .map((aircraft) => ({ aircraft, distNm: haversineNm(scene.centerLat, scene.centerLon, aircraft.lat, aircraft.lon) }))
+      .sort((a, b) => a.distNm - b.distNm || (a.aircraft.id < b.aircraft.id ? -1 : 1));
+    for (const { aircraft, distNm } of ranked) {
       const { dx, dy } = this.worldDelta(aircraft.lat, aircraft.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
       const screen = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
       const distPx = Math.hypot(dx, dy);
-      const distNm = haversineNm(scene.centerLat, scene.centerLon, aircraft.lat, aircraft.lon);
       if (distNm > scene.rangeNm && distNm < scene.rangeNm * 1.45) {
         const brg = bearingDeg(scene.centerLat, scene.centerLon, aircraft.lat, aircraft.lon);
         const ang = ((brg - scene.mapUpDeg) * Math.PI) / 180;
@@ -691,8 +775,7 @@ export class RadarView {
       // 1.0.13: the map box shows only the tail number (registration, else
       // callsign, else hex). Flight data lives on the detail card.
       const ident = mapLabelIdent(aircraft);
-      ctx.font = '600 12px "IBM Plex Sans", sans-serif';
-      const boxW = Math.min(118, Math.max(52, Math.ceil(ctx.measureText(ident).width) + 14));
+      const boxW = this.labelWidth(ctx, ident);
       const boxH = 20;
       drafts.push({
         id: aircraft.id,
@@ -713,12 +796,31 @@ export class RadarView {
       radius: ringR - 4,
       obstacles: hud ? [hud] : [],
       memory: this.labelMemory,
+      now: scene.capture ? undefined : now,
     });
     const byId = new Map(placed.map((item) => [item.id, item]));
+    // 1.0.24: when a label has to move to another side of its icon it slides
+    // there in about a quarter second instead of jumping.
+    const step = this.labelGlideAt ? Math.min(250, Math.max(0, now - this.labelGlideAt)) : 0;
+    this.labelGlideAt = now;
+    const ease = scene.capture ? 1 : 1 - Math.exp(-step / LABEL_GLIDE_MS);
+    const shownNow = new Map<string, { ox: number; oy: number }>();
     for (const draft of drafts) {
       const result = byId.get(draft.id);
       if (!result) continue;
-      const box = result.box;
+      const was = this.labelShown.get(draft.id);
+      let ox = result.ox;
+      let oy = result.oy;
+      if (was && (was.ox !== ox || was.oy !== oy)) {
+        ox = was.ox + (ox - was.ox) * ease;
+        oy = was.oy + (oy - was.oy) * ease;
+        if (Math.abs(ox - result.ox) < 0.3 && Math.abs(oy - result.oy) < 0.3) {
+          ox = result.ox;
+          oy = result.oy;
+        }
+      }
+      shownNow.set(draft.id, { ox, oy });
+      const box = { x: draft.x + ox, y: draft.y + oy, w: result.box.w, h: result.box.h };
       ctx.save();
       if (result.leader) {
         const tip = leaderAnchor(draft.x, draft.y, box);
@@ -730,23 +832,75 @@ export class RadarView {
         ctx.stroke();
       }
       ctx.globalAlpha = draft.stale ? 0.45 : 1;
-      roundRect(ctx, box.x, box.y, box.w, box.h, 6);
-      ctx.fillStyle = draft.selected ? "rgba(42, 28, 8, 0.92)" : "rgba(6, 10, 14, 0.82)";
-      ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = draft.selected ? "#e8a23a" : draft.emergency ? "#e10600" : "rgba(255,255,255,0.14)";
-      ctx.stroke();
-      ctx.font = '600 12px "IBM Plex Sans", sans-serif';
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = draft.emergency && !draft.selected ? "#ffd0c8" : "#f4f7fb";
-      ctx.fillText(fitText(ctx, draft.ident, box.w - 10), box.x + 6, box.y + box.h / 2);
+      // 1.0.24: the box is painted once into a small picture and stamped on
+      // whole pixels, so the text stays sharp and costs one copy per frame.
+      const sprite = this.labelSprite(draft.ident, box.w, box.h, draft.selected, draft.emergency);
+      if (sprite) {
+        ctx.drawImage(sprite, Math.round(box.x) - 1, Math.round(box.y) - 1, box.w + 2, box.h + 2);
+      } else {
+        paintLabelBox(ctx, Math.round(box.x), Math.round(box.y), box.w, box.h, draft.ident, draft.selected, draft.emergency);
+      }
       ctx.restore();
       this.labelHits.push({ id: draft.id, box });
     }
+    this.labelShown = shownNow;
   }
 
+  private labelWidths = new Map<string, number>();
+  private labelShown = new Map<string, { ox: number; oy: number }>();
+  private labelGlideAt = 0;
+  private labelSprites = new Map<string, HTMLCanvasElement | null>();
+
+  private labelWidth(ctx: CanvasRenderingContext2D, ident: string): number {
+    let w = this.labelWidths.get(ident);
+    if (w === undefined) {
+      ctx.save();
+      ctx.font = LABEL_FONT;
+      w = Math.min(118, Math.max(52, Math.ceil(ctx.measureText(ident).width) + 14));
+      ctx.restore();
+      if (this.labelWidths.size > 600) this.labelWidths.clear();
+      this.labelWidths.set(ident, w);
+    }
+    return w;
+  }
+
+  private labelSprite(ident: string, w: number, h: number, selected: boolean, emergency: boolean): HTMLCanvasElement | null {
+    const key = `${ident}|${w}|${h}|${selected ? 1 : 0}|${emergency ? 1 : 0}|${this.dpr}`;
+    let sprite = this.labelSprites.get(key);
+    if (sprite !== undefined) return sprite;
+    if (this.labelSprites.size > 400) this.labelSprites.clear();
+    sprite = null;
+    if (typeof document !== "undefined") {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil((w + 2) * this.dpr);
+      canvas.height = Math.ceil((h + 2) * this.dpr);
+      const paint = canvas.getContext("2d");
+      if (paint) {
+        paint.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        paintLabelBox(paint, 1, 1, w, h, ident, selected, emergency);
+        sprite = canvas;
+      }
+    }
+    // Fonts may still be loading: only keep the picture once they are in.
+    if (sprite && typeof document !== "undefined" && document.fonts && document.fonts.status !== "loaded") {
+      return sprite;
+    }
+    this.labelSprites.set(key, sprite);
+    return sprite;
+  }
+
+  private hudCache: { at: number; box: Box | null } = { at: -Infinity, box: null };
+
+  /** 1.0.24: the HUD box is read from the page at most twice a second, not on every frame. */
   private bottomHudBox(): Box | null {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - this.hudCache.at < 500) return this.hudCache.box;
+    const box = this.readBottomHudBox();
+    this.hudCache = { at: now, box };
+    return box;
+  }
+
+  private readBottomHudBox(): Box | null {
     const canvas = this.canvas.getBoundingClientRect();
     if (canvas.width < 2 || canvas.height < 2) return null;
     const scaleX = this.w / canvas.width;
@@ -818,6 +972,48 @@ export class RadarView {
     ctx.fill();
     ctx.restore();
   }
+}
+
+/**
+ * 1.0.24: icons are painted in a fixed order (by id, the selected one last),
+ * not in the order the feed lists them. adsb.fi reshuffles its list from one
+ * answer to the next, so two overlapping planes kept swapping which one was on
+ * top.
+ */
+export function drawOrder<T extends { id: string }>(list: T[], selectedId: string | null): T[] {
+  return [...list].sort((a, b) => {
+    const sa = a.id === selectedId ? 1 : 0;
+    const sb = b.id === selectedId ? 1 : 0;
+    return sa - sb || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  });
+}
+
+/** 1.0.24: time constant of a label sliding to its new side. */
+export const LABEL_GLIDE_MS = 70;
+
+const LABEL_FONT = '600 12px "IBM Plex Sans", sans-serif';
+
+function paintLabelBox(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  ident: string,
+  selected: boolean,
+  emergency: boolean,
+): void {
+  roundRect(ctx, x, y, w, h, 6);
+  ctx.fillStyle = selected ? "rgba(42, 28, 8, 0.92)" : "rgba(6, 10, 14, 0.82)";
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = selected ? "#e8a23a" : emergency ? "#e10600" : "rgba(255,255,255,0.14)";
+  ctx.stroke();
+  ctx.font = LABEL_FONT;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = emergency && !selected ? "#ffd0c8" : "#f4f7fb";
+  ctx.fillText(fitText(ctx, ident, w - 10), x + 6, y + h / 2);
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {

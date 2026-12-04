@@ -49,7 +49,7 @@ except ImportError:
     from server.backlight import list_nodes, write_nodes
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "FlightTracker/1.0.23 (personal flight display; Maverick Field Gear)"
+USER_AGENT = "FlightTracker/1.0.24 (personal flight display; Maverick Field Gear)"
 TILE_LIMIT = 2_000_000
 FEED_LIMIT = 6_000_000
 
@@ -821,7 +821,8 @@ class App:
             raw = result["doc"]
             stale = bool(result["stale"])
             error = result["error"]
-            feed_age = float(result.get("ageSec") or 0.0)
+            # 1.0.24: includes how old adsb.fi's own answer was when it arrived.
+            feed_age = float(result.get("dataAgeSec") or result.get("ageSec") or 0.0)
             if raw is None and cfg["feed"]["fallbackDemo"]:
                 source = "demo-fallback"
                 raw = demo_document(self.sample, 0.0 if freeze else time.monotonic() - self.started)

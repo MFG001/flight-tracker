@@ -16,6 +16,7 @@ import math
 import threading
 import time
 import urllib.error
+from collections import deque
 import urllib.request
 from typing import Any, Callable
 
@@ -129,6 +130,10 @@ class AdsbFiFeed:
         self.failures = 0
         self.last_error: str | None = None
         self.requests = 0
+        # 1.0.24: how far adsb.fi's own "now" trailed our clock on recent answers.
+        self.wall = time.time
+        self.lags: deque[float] = deque(maxlen=60)
+        self.doc_lag = 0.0
 
     def _backoff(self, exc: Exception) -> float:
         self.failures += 1
@@ -152,7 +157,7 @@ class AdsbFiFeed:
                 # too and then waited out the 5 s rate limit with nothing to
                 # show, so aircraft vanished right after a range change (and
                 # for minutes if adsb.fi then answered 429). Keep the old list
-                # on the glass and ask for the new radius as soon as the
+                # on the screen and ask for the new radius as soon as the
                 # documented 1 request/second limit allows, unless backing off.
                 self.doc_url = url
                 if self.failures == 0 and self.last_request_at is not None:
@@ -170,12 +175,34 @@ class AdsbFiFeed:
                 else:
                     self.doc = doc
                     self.doc_at = now
+                    self.doc_lag = self._note_lag(doc)
                     self.failures = 0
                     self.last_error = None
                     self.next_at = now + self.min_interval
             age = now - self.doc_at if self.doc is not None else None
+            data_age = age + self.doc_lag if age is not None else None
             if self.doc is not None and self.last_error is None:
-                return {"doc": self.doc, "stale": False, "error": None, "ageSec": age}
+                return {"doc": self.doc, "stale": False, "error": None, "ageSec": age, "dataAgeSec": data_age}
             if self.doc is not None and age is not None and age <= STALE_OK_SEC:
-                return {"doc": self.doc, "stale": True, "error": f"Feed delayed: {self.last_error}", "ageSec": age}
-            return {"doc": None, "stale": False, "error": self.last_error or "adsb.fi: no data yet", "ageSec": age}
+                return {"doc": self.doc, "stale": True, "error": f"Feed delayed: {self.last_error}", "ageSec": age, "dataAgeSec": data_age}
+            return {"doc": None, "stale": False, "error": self.last_error or "adsb.fi: no data yet", "ageSec": age, "dataAgeSec": data_age}
+
+    def _note_lag(self, doc: dict[str, Any]) -> float:
+        """Seconds this answer was already old, beyond the freshest answer seen lately.
+
+        adsb.fi builds its answer a moment before it is sent, and that moment
+        varies by up to about 1.5 s. Planes move 0.1-0.2 NM in that time, so the
+        display needs it to draw each plane in the right place. Only the change
+        against the freshest recent answer is used, so a Pi clock that is off
+        by a steady amount does not matter. A clock jump resets the history.
+        """
+        doc_now = doc.get("now")
+        if not isinstance(doc_now, (int, float)) or not math.isfinite(doc_now):
+            return 0.0
+        lag = float(self.wall()) - float(doc_now)
+        if not math.isfinite(lag):
+            return 0.0
+        if self.lags and abs(lag - min(self.lags)) > 30:
+            self.lags.clear()
+        self.lags.append(lag)
+        return max(0.0, min(10.0, lag - min(self.lags)))

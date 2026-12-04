@@ -21,7 +21,22 @@ export interface LabelMemory {
   ox: number;
   oy: number;
   hidden: boolean;
+  /** 1.0.24: order in which labels were first shown; older labels keep their place first. */
+  seq?: number;
+  /** 1.0.24: a hidden label has had room since this time (ms). */
+  okSince?: number;
+  /** 1.0.24: a shown label has had no room since this time (ms). */
+  badSince?: number;
 }
+
+/** 1.0.24: a hidden label comes back only after it has had room this long. */
+export const SHOW_AFTER_MS = 800;
+/** 1.0.24: a shown label with no room left stays (overlapping) this long before it hides. */
+export const HIDE_AFTER_MS = 600;
+/** 1.0.24: a label may keep its side while it overlaps another box by up to this many pixels. */
+export const KEEP_OVERLAP_PX = 4;
+/** 1.0.24: a shown label whose side stops fitting holds there this long before it moves or hides. */
+export const HOP_AFTER_MS = 1000;
 
 export interface PlaceItem {
   id: string;
@@ -48,6 +63,8 @@ export interface PlaceOptions {
   radius: number;
   obstacles?: Box[];
   memory?: Map<string, LabelMemory>;
+  /** 1.0.24: frame time in ms. With it, labels wait a moment before hiding or coming back. */
+  now?: number;
 }
 
 /** Offsets of the box's top-left from the aircraft icon. */
@@ -144,10 +161,32 @@ export function placeLabelsFirstFit(items: PlaceItem[], opts: PlaceOptions): Pla
   return out;
 }
 
+let nextSeq = 1;
+
+/**
+ * 1.0.24: labels stopped juggling in busy skies. Up to 1.0.23 the placement
+ * order was nearest-first, so as planes moved the order changed and a label
+ * that had held its side lost it to a neighbor, then took it back a moment
+ * later; labels with no room also hid and reappeared frame by frame. Now
+ * labels already on screen keep their place first (oldest first), a label may
+ * keep its side while it barely touches another, and hiding or coming back
+ * waits a moment (SHOW_AFTER_MS / HIDE_AFTER_MS) instead of flickering.
+ */
 export function placeLabels(items: PlaceItem[], opts: PlaceOptions): PlaceResult[] {
-  const { cx, cy, radius, obstacles = [], memory } = opts;
+  const { cx, cy, radius, obstacles = [], memory, now } = opts;
+  const timed = typeof now === "number" && Number.isFinite(now);
   const placed: Box[] = [...obstacles];
-  const ordered = [...items].sort((a, b) => rank(a) - rank(b) || (a.distNm ?? 0) - (b.distNm ?? 0) || a.id.localeCompare(b.id));
+  const shownSeq = (item: PlaceItem): number => {
+    const prev = memory?.get(item.id);
+    return prev && !prev.hidden && prev.seq ? prev.seq : Infinity;
+  };
+  const ordered = [...items].sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      shownSeq(a) - shownSeq(b) ||
+      (a.distNm ?? 0) - (b.distNm ?? 0) ||
+      a.id.localeCompare(b.id),
+  );
   const out: PlaceResult[] = [];
 
   for (const item of ordered) {
@@ -157,7 +196,19 @@ export function placeLabels(items: PlaceItem[], opts: PlaceOptions): PlaceResult
 
     if (prev && !prev.hidden) {
       const kept = { x: item.x + prev.ox, y: item.y + prev.oy, w: item.w, h: item.h };
-      if (fits(kept, placed, cx, cy, radius, 0)) chosen = { ox: prev.ox, oy: prev.oy };
+      if (fits(kept, placed, cx, cy, radius + 2, -KEEP_OVERLAP_PX)) chosen = { ox: prev.ox, oy: prev.oy };
+      else if (timed && !item.selected && !item.emergency) {
+        // Its side stopped fitting. Most clashes clear within a moment (a
+        // neighbor is passing or itself moving), so hold before hopping; this
+        // stops one hop setting off a chain of hops around it.
+        const badSince = prev.badSince ?? (now as number);
+        if ((now as number) - badSince < HOP_AFTER_MS) {
+          placed.push(kept);
+          memory?.set(item.id, { ...prev, badSince });
+          out.push({ id: item.id, box: kept, ox: prev.ox, oy: prev.oy, leader: needsLeader(item.x, item.y, kept) });
+          continue;
+        }
+      }
     }
 
     if (!chosen) {
@@ -188,6 +239,28 @@ export function placeLabels(items: PlaceItem[], opts: PlaceOptions): PlaceResult
       }
     }
 
+    if (timed && !item.selected && !item.emergency) {
+      if (!chosen && prev && !prev.hidden) {
+        // No room left: hold the label where it is for a moment before hiding it.
+        const badSince = prev.badSince ?? now;
+        if (now - badSince < HIDE_AFTER_MS) {
+          const box = { x: item.x + prev.ox, y: item.y + prev.oy, w: item.w, h: item.h };
+          placed.push(box);
+          memory?.set(item.id, { ...prev, badSince });
+          out.push({ id: item.id, box, ox: prev.ox, oy: prev.oy, leader: needsLeader(item.x, item.y, box) });
+          continue;
+        }
+      }
+      if (chosen && prev && prev.hidden) {
+        // Room again for a hidden label: wait until the room has lasted.
+        const okSince = prev.okSince ?? now;
+        if (now - okSince < SHOW_AFTER_MS) {
+          memory?.set(item.id, { ...prev, okSince });
+          continue;
+        }
+      }
+    }
+
     if (!chosen) {
       memory?.set(item.id, { ox: prev?.ox ?? 0, oy: prev?.oy ?? 0, hidden: true });
       continue;
@@ -195,7 +268,8 @@ export function placeLabels(items: PlaceItem[], opts: PlaceOptions): PlaceResult
 
     const box = { x: item.x + chosen.ox, y: item.y + chosen.oy, w: item.w, h: item.h };
     placed.push(box);
-    memory?.set(item.id, { ox: chosen.ox, oy: chosen.oy, hidden: false });
+    const seq = prev && !prev.hidden && prev.seq ? prev.seq : nextSeq++;
+    memory?.set(item.id, { ox: chosen.ox, oy: chosen.oy, hidden: false, seq });
     out.push({ id: item.id, box, ox: chosen.ox, oy: chosen.oy, leader: needsLeader(item.x, item.y, box) });
   }
 

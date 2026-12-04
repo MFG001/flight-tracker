@@ -4,7 +4,7 @@ import "@fontsource/ibm-plex-sans/600.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "./style.css";
 
-import { RadarView } from "./radar";
+import { RadarView, drawOrder } from "./radar";
 import { AlertTracker } from "./alerts";
 import { scopeAircraft } from "./scope";
 import { PollGate, aircraftUrl } from "./aircraftpoll";
@@ -853,11 +853,23 @@ function resize(): void {
  * scripts/measure-smoothness.mjs can compare it with the simulated truth.
  */
 const measureOn = params.has("measure");
-interface MeasureFrame { wall: number; t: number; work: number; ac: [string, number, number][] }
+interface MeasureFrame {
+  wall: number;
+  t: number;
+  work: number;
+  ac: [string, number, number, number | null][];
+  labels: [string, number, number, number][];
+}
 function noteMeasure(now: number, list: Aircraft[], work: number): void {
   const w = window as unknown as { __ftMeasure?: MeasureFrame[] };
   const frames = (w.__ftMeasure ??= []);
-  frames.push({ wall: Date.now(), t: now, work, ac: list.map((item) => [item.id, item.lat, item.lon]) });
+  frames.push({
+    wall: Date.now(),
+    t: now,
+    work,
+    ac: drawOrder(list, selectedId).map((item) => [item.id, item.lat, item.lon, item.track]),
+    labels: radar.labelState(),
+  });
   if (frames.length > 6000) frames.shift();
 }
 

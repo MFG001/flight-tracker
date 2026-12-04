@@ -224,12 +224,18 @@ class PageWiringTests(unittest.TestCase):
         bundles = list((ROOT / "dist/assets").glob("index-*.js"))
         self.assertTrue(any("feedAgeSec" in path.read_text(encoding="utf-8") for path in bundles))
 
-    def test_version_is_1023_everywhere(self) -> None:
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.0.23")
-        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], "1.0.23")
+    def test_version_is_at_least_1023_everywhere(self) -> None:
+        # 1.0.24 moved on; test_v1024 pins the exact number.
+        def key(text: str) -> tuple[int, ...]:
+            return tuple(int(x) for x in text.split("."))
+
+        floor = (1, 0, 23)
+        self.assertGreaterEqual(key((ROOT / "VERSION").read_text().strip()), floor)
+        self.assertGreaterEqual(key(json.loads((ROOT / "package.json").read_text())["version"]), floor)
         lock = json.loads((ROOT / "package-lock.json").read_text())
-        self.assertEqual((lock["version"], lock["packages"][""]["version"]), ("1.0.23", "1.0.23"))
-        self.assertIn("FlightTracker/1.0.23 ", (ROOT / "server/flighttracker.py").read_text())
+        self.assertEqual(lock["version"], lock["packages"][""]["version"])
+        self.assertGreaterEqual(key(lock["version"]), floor)
+        self.assertRegex((ROOT / "server/flighttracker.py").read_text(), r"FlightTracker/1\.0\.\d+ ")
 
     def test_new_files_use_screen_not_glass(self) -> None:
         for name in ("src/smooth.ts", "scripts/measure-smoothness.mjs", "scripts/sim_feed_server.py"):
@@ -296,7 +302,8 @@ class MotionInChromeTests(unittest.TestCase):
         self.assertLess(m["jumpPx"], 1.0, m)
         self.assertEqual(m["backwardFrames"], 0, m)
         self.assertLess(m["errorP95Px"], 2.0, m)
-        self.assertLess(m["stutterPct"], 1.0, m)
+        # 1.0.24 replaced the stutter share with finer measures (see test_v1024).
+        self.assertLess(m["gapsOver50msPerMin"], 120, m)
 
 
 if __name__ == "__main__":

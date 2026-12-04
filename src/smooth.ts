@@ -28,11 +28,20 @@ export const MAX_AGE_SEC = 20;
 export const SNAP_NM = 1.5;
 /** The glide never gives back more than this share of the plane's speed. */
 export const BLEND_SPEED_SHARE = 0.6;
-/** Shortest and longest glide. */
-export const BLEND_MIN_MS = 1200;
+/**
+ * Shortest glide, and the longest a sideways or catch-up glide may take.
+ * 1.0.24: the shortest glide went from 1.2 s to 2.5 s so small position noise
+ * is spread over most of the gap to the next report instead of showing as a
+ * short spurt or slowdown.
+ */
+export const BLEND_MIN_MS = 2500;
 export const BLEND_MAX_MS = 12000;
-/** Nose direction glide. */
-export const TURN_BLEND_MS = 1500;
+/** 1.0.24: a glide that keeps a plane from stepping back may take up to this long before it is a jump. */
+export const BLEND_AHEAD_MAX_MS = 30000;
+/** Nose direction glide (1.0.24: 2.5 s, was 1.5 s). */
+export const TURN_BLEND_MS = 2500;
+/** 1.0.24: a reported track within this many degrees of the last one is averaged with it (noise, not a turn). */
+export const TRACK_NOISE_DEG = 10;
 
 const NM_PER_DEG = 60;
 
@@ -111,7 +120,7 @@ export class MotionSmoother {
       const seen = finite(item.seenSec) ? Math.max(0, Math.min(MAX_AGE_SEC, item.seenSec)) : 0;
       const at = now - (feedAge + seen) * 1000;
       const gsKt = moves(item) ? (item.gsKt as number) : 0;
-      const trackDeg = finite(item.track) ? (((item.track % 360) + 360) % 360) : null;
+      let trackDeg = finite(item.track) ? (((item.track % 360) + 360) % 360) : null;
       if (old && old.lat === item.lat && old.lon === item.lon) {
         // The same report again (the server repeats its list between feed
         // updates): keep the estimate running exactly as it was.
@@ -122,6 +131,13 @@ export class MotionSmoother {
         // An older report than the one in use (out of order): ignore it.
         next.set(item.id, old);
         continue;
+      }
+      if (old && old.trackDeg != null && trackDeg != null) {
+        // 1.0.24: adsb.fi tracks wander a degree or two from one report to the
+        // next. Average small changes so the nose does not wobble; a real turn
+        // (a bigger change) is taken as reported.
+        const change = wrap180(trackDeg - old.trackDeg);
+        if (Math.abs(change) < TRACK_NOISE_DEG) trackDeg = (((old.trackDeg + change / 2) % 360) + 360) % 360;
       }
       const fresh: Track = {
         lat: item.lat,
@@ -148,17 +164,20 @@ export class MotionSmoother {
           // A real jump: show it as one.
         } else if (size > 0.0005) {
           let ms = BLEND_MIN_MS;
+          let aheadMs = 0;
           if (gsKt > 0 && fresh.trackDeg != null) {
             const rad = (fresh.trackDeg * Math.PI) / 180;
             const ahead = offN * Math.cos(rad) + offE * Math.sin(rad); // + = icon is ahead of the report
             const side = Math.abs(-offN * Math.sin(rad) + offE * Math.cos(rad));
             const nmPerMs = gsKt / 3600 / 1000;
             // Give back at most 60% of the speed when ahead (so it never steps
-            // back), catch up at no more than the plane's own speed when behind.
-            const along = ahead > 0 ? ahead / (BLEND_SPEED_SHARE * nmPerMs) : -ahead / nmPerMs;
-            ms = Math.max(ms, along, side / (BLEND_SPEED_SHARE * nmPerMs));
+            // back). Sideways and catching up stay gentle but never take
+            // longer than BLEND_MAX_MS (1.0.23 snapped a slow plane instead).
+            if (ahead > 0) aheadMs = ahead / (BLEND_SPEED_SHARE * nmPerMs);
+            const gentle = Math.max(ahead < 0 ? -ahead / nmPerMs : 0, side / (BLEND_SPEED_SHARE * nmPerMs));
+            ms = Math.max(ms, aheadMs, Math.min(BLEND_MAX_MS, gentle));
           }
-          if (ms > BLEND_MAX_MS) {
+          if (aheadMs > BLEND_AHEAD_MAX_MS) {
             // Would take too long to glide without going backward: show it as a jump.
           } else {
             fresh.offN = offN;
