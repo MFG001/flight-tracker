@@ -30,12 +30,17 @@ from server.tests.test_v1021 import FakeHealth, KioskHarness, _free_port  # noqa
 
 
 class VersionPinTests(unittest.TestCase):
-    def test_version_is_1022_everywhere(self) -> None:
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.0.22")
-        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], "1.0.22")
+    def test_version_is_at_least_1022_everywhere(self) -> None:
+        # 1.0.23 moved on; test_v1023 pins the exact number.
+        def key(text: str) -> tuple[int, ...]:
+            return tuple(int(x) for x in text.split("."))
+
+        floor = (1, 0, 22)
+        self.assertGreaterEqual(key((ROOT / "VERSION").read_text().strip()), floor)
+        self.assertGreaterEqual(key(json.loads((ROOT / "package.json").read_text())["version"]), floor)
         lock = json.loads((ROOT / "package-lock.json").read_text())
-        self.assertEqual((lock["version"], lock["packages"][""]["version"]), ("1.0.22", "1.0.22"))
-        self.assertIn("FlightTracker/1.0.22 ", (ROOT / "server/flighttracker.py").read_text())
+        self.assertEqual(lock["version"], lock["packages"][""]["version"])
+        self.assertGreaterEqual(key(lock["version"]), floor)
 
 
 class IdleKioskScriptTests(unittest.TestCase):

@@ -8,6 +8,7 @@ import { RadarView } from "./radar";
 import { AlertTracker } from "./alerts";
 import { scopeAircraft } from "./scope";
 import { PollGate, aircraftUrl } from "./aircraftpoll";
+import { MotionSmoother } from "./smooth";
 import { wxSummary } from "./wxstatus";
 import { installKioskGuards } from "./kioskguard";
 import {
@@ -157,7 +158,7 @@ let wxWantedAt = 0;
 let lastMinimal: boolean | null = null;
 let selectedId: string | null = null;
 let aircraft: Aircraft[] = [];
-let fixMs = performance.now();
+const motion = new MotionSmoother();
 let source = "demo";
 let stale = false;
 let feedError: string | null = null;
@@ -283,16 +284,13 @@ function inBand(item: Aircraft): boolean {
   return ft >= 35000;
 }
 
+/**
+ * 1.0.23: where a plane is drawn now. src/smooth.ts moves it along its track
+ * between reports and blends each new report in without a jump or a step back.
+ */
 function placeAircraft(item: Aircraft, now: number): Aircraft {
-  if (captureMode || item.ground || item.track == null || item.gsKt == null) return item;
-  const dt = Math.min(4, (now - fixMs) / 1000);
-  const nm = item.gsKt * (dt / 3600);
-  const rad = (item.track * Math.PI) / 180;
-  return {
-    ...item,
-    lat: item.lat + (nm / 60) * Math.cos(rad),
-    lon: item.lon + (nm / (60 * Math.max(0.2, Math.cos((item.lat * Math.PI) / 180)))) * Math.sin(rad),
-  };
+  if (captureMode) return item;
+  return motion.place(item, now);
 }
 
 function centerOf(): { lat: number; lon: number } {
@@ -303,7 +301,9 @@ function centerOf(): { lat: number; lon: number } {
 function mapUp(): number {
   if (orientation === "north") return 0;
   const selected = aircraft.find((item) => item.id === selectedId);
-  if (selected?.track != null) return selected.track;
+  // The smoothed nose direction, so the whole map does not snap at each report.
+  const shownTrack = selected ? placeAircraft(selected, performance.now()).track : null;
+  if (shownTrack != null) return shownTrack;
   return config.facingDeg || 0;
 }
 
@@ -848,6 +848,19 @@ function resize(): void {
   radar.resize(rect.width, rect.height, dpr);
 }
 
+/**
+ * ?measure=1 (developer testing only): remember what each frame drew so
+ * scripts/measure-smoothness.mjs can compare it with the simulated truth.
+ */
+const measureOn = params.has("measure");
+interface MeasureFrame { wall: number; t: number; work: number; ac: [string, number, number][] }
+function noteMeasure(now: number, list: Aircraft[], work: number): void {
+  const w = window as unknown as { __ftMeasure?: MeasureFrame[] };
+  const frames = (w.__ftMeasure ??= []);
+  frames.push({ wall: Date.now(), t: now, work, ac: list.map((item) => [item.id, item.lat, item.lon]) });
+  if (frames.length > 6000) frames.shift();
+}
+
 let sized = 0;
 let lastFrame = 0;
 function frame(now: number): void {
@@ -922,6 +935,7 @@ function frame(now: number): void {
     wxEchoes = null;
   }
   maybeReady();
+  if (measureOn) noteMeasure(now, onScope, performance.now() - now);
   requestAnimationFrame(frame);
 }
 
@@ -964,7 +978,7 @@ async function pollAircraft(): Promise<void> {
   if (!aircraftGate.accept(ticket)) return;
   aircraft = body.aircraft ?? [];
   applyCaptureTraffic(aircraft);
-  fixMs = performance.now();
+  motion.update(aircraft, performance.now(), body.feedAgeSec ?? 0);
   source = body.source;
   stale = body.stale;
   feedError = body.error;

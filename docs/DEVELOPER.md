@@ -34,6 +34,10 @@ python3 -m unittest discover -s server/tests -v
 
 `npm run dev` serves the UI on port 8742 and proxies `/api` to the Python server on 8741.
 
+## Plane motion check
+
+`node scripts/measure-smoothness.mjs` starts the real display server with simulated adsb.fi traffic (`scripts/sim_feed_server.py`, rate limit and cache included), opens the 720 × 720 kiosk page in Chrome the way the Pi does (software drawing, 30 fps cap), and compares every drawn frame with where each plane really is. It reports frame rate, the biggest jump, any step backward, and how far the icons are from the real positions. `--cpu 4` slows Chrome down to stand in for the Pi, and `--feed-age 2` makes the feed lag. `src/smooth.ts` moves each plane along its track between reports and blends new reports in without a jump or a step back.
+
 ## Install on the Pi
 
 Flash Raspberry Pi OS with a desktop (Bookworm or Trixie). Clone this repository, then:

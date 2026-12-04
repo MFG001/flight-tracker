@@ -49,7 +49,7 @@ except ImportError:
     from server.backlight import list_nodes, write_nodes
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "FlightTracker/1.0.22 (personal flight display; Maverick Field Gear)"
+USER_AGENT = "FlightTracker/1.0.23 (personal flight display; Maverick Field Gear)"
 TILE_LIMIT = 2_000_000
 FEED_LIMIT = 6_000_000
 
@@ -809,6 +809,10 @@ class App:
         stale = False
         error = None
         raw: Any = None
+        # 1.0.23: how old the traffic list already is when it is sent. The kiosk
+        # adds it to each aircraft's own position age so a plane is drawn where it
+        # is now, not where the last report left it.
+        feed_age = 0.0
         if mode == "demo":
             raw = demo_document(self.sample, 0.0 if freeze else time.monotonic() - self.started)
         elif mode == "adsbfi":
@@ -817,6 +821,7 @@ class App:
             raw = result["doc"]
             stale = bool(result["stale"])
             error = result["error"]
+            feed_age = float(result.get("ageSec") or 0.0)
             if raw is None and cfg["feed"]["fallbackDemo"]:
                 source = "demo-fallback"
                 raw = demo_document(self.sample, 0.0 if freeze else time.monotonic() - self.started)
@@ -824,6 +829,7 @@ class App:
             path = Path(cfg["feed"]["localPath"])
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
+                feed_age = max(0.0, time.time() - path.stat().st_mtime)
             except FileNotFoundError:
                 if cfg["feed"]["fallbackDemo"]:
                     source = "demo-fallback"
@@ -862,6 +868,7 @@ class App:
             "error": error,
             "aircraft": rows,
             "receiver": receiver,
+            "feedAgeSec": round(min(max(feed_age, 0.0), 60.0), 2) if math.isfinite(feed_age) else 0.0,
         }
 
     def _receiver_stats(self, raw: Any, rows: list[dict[str, Any]]) -> dict[str, Any]:

@@ -96,6 +96,8 @@ export interface AircraftResponse {
   stale: boolean;
   error: string | null;
   aircraft: Aircraft[];
+  /** 1.0.23: seconds the traffic list was already old when the server sent it. */
+  feedAgeSec?: number;
 }
 
 export interface BasemapInfo {
