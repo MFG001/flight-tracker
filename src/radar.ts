@@ -6,6 +6,9 @@ import { paintAircraftIconFast, rotorAngle, type IconSetId, type MaverickMark } 
 import { formatRing, ringDistances, ringLabelMask } from "./rings";
 import type { Aircraft, BackgroundId, TileRequest, Units } from "./types";
 
+/** 1.0.25: an incomplete map picture (a tile still missing) is retried at most this often. */
+export const PLATE_RETRY_MS = 1000;
+
 export interface RadarWeather {
   enabled: boolean;
   opacity: number;
@@ -90,9 +93,27 @@ export class RadarView {
   private liteSweep = false;
   private outerRing = 200;
   private plateIncomplete = false;
+  private plateBuiltAt = -Infinity;
+  private plateWantKey = "";
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
+  }
+
+  /**
+   * 1.0.25: forget every cached picture. Called after the browser lost and
+   * restored the screen's drawing surface, so nothing stale or empty is reused.
+   */
+  resetCaches(): void {
+    this.plate = null;
+    this.plateKey = "";
+    this.plateWantKey = "";
+    this.plateBuiltAt = -Infinity;
+    this.overlay = null;
+    this.overlayKey = "";
+    this.labelSprites.clear();
+    this.labelWidths.clear();
+    this.boxCache.clear();
   }
 
   resize(cssW: number, cssH: number, dpr: number): void {
@@ -215,11 +236,29 @@ export class RadarView {
     if (this.plate && this.plateKey === key && this.plate.width === this.canvas.width && this.plate.height === this.canvas.height) {
       return this.plate;
     }
-    const plate = document.createElement("canvas");
-    plate.width = this.canvas.width;
-    plate.height = this.canvas.height;
+    // 1.0.25: while a map or weather tile is missing (no network, an upstream
+    // error, or radar with no coverage) the picture is incomplete. Before, it
+    // was rebuilt into a brand-new full-screen picture on every frame, about
+    // 30 a second for as long as the tile stayed missing. That churned
+    // hundreds of megabytes on the Pi and could take the page down (a white
+    // screen until the watchdog restarted the browser). Now one picture is
+    // reused and an incomplete one is retried at most once a second.
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (
+      this.plate && this.plateKey === "" && this.plateWantKey === key && now - this.plateBuiltAt < PLATE_RETRY_MS &&
+      this.plate.width === this.canvas.width && this.plate.height === this.canvas.height
+    ) {
+      return this.plate;
+    }
+    const plate = this.plate ?? document.createElement("canvas");
+    if (plate.width !== this.canvas.width) plate.width = this.canvas.width;
+    if (plate.height !== this.canvas.height) plate.height = this.canvas.height;
+    this.plateBuiltAt = now;
+    this.plateWantKey = key;
     const paint = plate.getContext("2d");
     if (!paint) return plate;
+    paint.setTransform(1, 0, 0, 1, 0, 0);
+    paint.clearRect(0, 0, plate.width, plate.height);
     paint.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.plateIncomplete = false;
     paint.beginPath();

@@ -272,8 +272,9 @@ class DisplayPageTests(unittest.TestCase):
     def test_display_page_checks_in_while_it_paints(self) -> None:
         main = (ROOT / "src/main.ts").read_text()
         self.assertIn("function startKioskHeartbeat()", main)
-        self.assertIn('"/api/kiosk/ping"', main)
-        self.assertIn("window.setInterval(beat, 5000)", main)
+        self.assertIn("/api/kiosk/ping", main)
+        # 1.0.25: every 3 s (KIOSK_PING_MS); 1.0.21 to 1.0.24 used 5 s.
+        self.assertIn("window.setInterval(beat, KIOSK_PING_MS)", main)
         boot = main[main.index("async function boot()"):]
         self.assertLess(boot.index("startKioskHeartbeat()"), boot.index("buildChrome()"))
 

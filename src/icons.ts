@@ -87,6 +87,22 @@ export function paintAircraftIcon(
 export const SPRITE_PX = 36;
 export const SPRITE_STEP_DEG = 2;
 const sprites = new Map<string, HTMLCanvasElement | OffscreenCanvas | null>();
+/**
+ * 1.0.25: at most this many cached icon pictures (about 6 MB). 1.0.24 allowed
+ * 4000 (about 20 MB plus per-picture overhead) on a Pi that also runs the
+ * browser without the graphics chip.
+ */
+export const SPRITE_LIMIT = 1200;
+
+/** 1.0.25: drop every cached icon picture (after the drawing surface was lost). */
+export function clearSpriteCache(): void {
+  sprites.clear();
+}
+
+/** 1.0.25: how many icon pictures are cached (tests and the screen log). */
+export function spriteCacheSize(): number {
+  return sprites.size;
+}
 
 /** Painted at the screen's own pixel size so stamping it never has to shrink it. */
 function spriteScale(): number {
@@ -148,7 +164,7 @@ export function paintAircraftIconFast(
   const key = `${kind}|${mark}|${options.fill}|${options.military ? 1 : 0}|${options.emergency ? 1 : 0}|${scale}|${bucket}`;
   let sprite = sprites.get(key);
   if (sprite === undefined) {
-    if (sprites.size > 4000) sprites.clear();
+    if (sprites.size >= SPRITE_LIMIT) sprites.clear();
     sprite = makeSprite(kind, { ...options, mark }, bucket, scale);
     sprites.set(key, sprite);
   }

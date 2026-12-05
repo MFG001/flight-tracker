@@ -99,6 +99,11 @@
       #nets .net-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
       #nets .net-meta { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
       #nets .net-bars { font-family: "IBM Plex Mono", ui-monospace, monospace; color: #ffd089; }
+      .kiosk-log-title { font-size: 13px; letter-spacing: .08em; margin: 12px 0 4px; color: var(--muted); }
+      .kiosk-log { list-style: none; padding: 0; margin: 0 0 8px; font-size: 12px; color: var(--ink); max-height: 220px; overflow-y: auto; }
+      .kiosk-log li { padding: 4px 0; border-top: 1px solid var(--line); }
+      .kiosk-log li[data-restart="1"] b { color: var(--amber); }
+      .kiosk-log small { display: block; color: var(--muted); }
       .note { font-size: 13px; letter-spacing: 0; color: var(--ink); min-height: 1.2em; margin: 8px 0; }
       #night-sun-fields .modes { grid-template-columns: 1fr; margin-top: 10px; }
       #night-sun-fields .modes button { min-height: 44px; white-space: normal; line-height: 1.25; letter-spacing: .06em; }
@@ -553,6 +558,8 @@
           <h2>SOFTWARE</h2>
           <p id="sw-version">Currently running Version —</p>
           <p id="sw-screen" class="note"></p>
+          <h3 class="kiosk-log-title">SCREEN LOG</h3>
+          <ol id="kiosk-log" class="kiosk-log" aria-live="polite"><li>No screen events yet.</li></ol>
           <p id="sw-key-badge" class="saved">✓ Signed updates, no key needed</p>
           <div id="sw-banner" class="sw-banner" data-tone="quiet" role="status" aria-live="polite" hidden>
             <p id="sw-banner-title"></p>
@@ -898,6 +905,40 @@
         }
         return parts.join(" ");
       }
+      // 1.0.25: the screen log. Each line is a restart of the browser (amber)
+      // or a note, with its time on this phone or computer's clock.
+      function formatLogTime(at) {
+        const when = new Date(Number(at) * 1000);
+        if (!Number.isFinite(when.getTime())) return "";
+        return when.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      }
+      function renderKioskLog(body) {
+        const list = $("kiosk-log");
+        if (!list) return;
+        const items = body && Array.isArray(body.kioskLog) ? body.kioskLog : [];
+        list.replaceChildren();
+        if (!items.length) {
+          const li = document.createElement("li");
+          li.textContent = "No screen events yet.";
+          list.append(li);
+          return;
+        }
+        for (const item of items) {
+          const li = document.createElement("li");
+          li.dataset.restart = item.restart ? "1" : "0";
+          const head = document.createElement("b");
+          head.textContent = formatLogTime(item.at) + (item.restart ? " · RESTART" : "");
+          const text = document.createElement("span");
+          text.textContent = " " + (item.text || item.reason || "");
+          li.append(head, text);
+          if (item.detail || item.version) {
+            const small = document.createElement("small");
+            small.textContent = [item.detail, item.version ? "Version " + item.version : ""].filter(Boolean).join(" · ");
+            li.append(small);
+          }
+          list.append(li);
+        }
+      }
       async function refreshScreenStatus() {
         const textEl = $("kiosk-status");
         const swEl = $("sw-screen");
@@ -906,6 +947,7 @@
           const text = formatScreenStatus(body);
           if (textEl) textEl.textContent = text;
           if (swEl) swEl.textContent = text;
+          renderKioskLog(body);
         } catch {
           const text = "Round screen status is unavailable.";
           if (textEl) textEl.textContent = text;

@@ -244,12 +244,15 @@ class DrawingCostTests(unittest.TestCase):
     def test_maverick_is_still_the_only_icon_set(self) -> None:
         self.assertIn('export type IconSetId = "maverick";', ICONS)
 
-    def test_version_is_1024_everywhere(self) -> None:
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.0.24")
-        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], "1.0.24")
+    def test_version_is_at_least_1024_everywhere(self) -> None:
+        # 1.0.25 moved on; test_v1025 pins the exact number.
+        def key(text: str) -> tuple[int, ...]:
+            return tuple(int(x) for x in text.split("."))
+
+        self.assertGreaterEqual(key((ROOT / "VERSION").read_text().strip()), (1, 0, 24))
+        self.assertGreaterEqual(key(json.loads((ROOT / "package.json").read_text())["version"]), (1, 0, 24))
         lock = json.loads((ROOT / "package-lock.json").read_text())
-        self.assertEqual((lock["version"], lock["packages"][""]["version"]), ("1.0.24", "1.0.24"))
-        self.assertIn("FlightTracker/1.0.24 ", (ROOT / "server/flighttracker.py").read_text())
+        self.assertEqual(lock["version"], lock["packages"][""]["version"])
 
     def test_changed_files_use_screen_not_glass(self) -> None:
         for name in ("src/smooth.ts", "src/labelplace.ts", "src/icons.ts", "src/radar.ts", "server/adsbfi.py",

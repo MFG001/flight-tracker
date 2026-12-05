@@ -23,15 +23,29 @@
 # build keeps the panel on, keeps those timers running, and if the browser
 # must restart it does so at once on a dark start page, without exiting
 # to systemd.
+#
+# 1.0.25 (white for about 3 minutes, then the screen came back): when the
+# radar page itself died (a crashed page shows as white in Chromium), the
+# watchdog needed 90 s without a check-in plus three 10 s checks, then a
+# browser restart, about 2 to 3 minutes of white. A worker in the page also
+# kept checking in while the page itself was stuck, so a stuck page was never
+# restarted at all. Now the page checks in every 3 s, the watchdog checks
+# every 2 s, and a page that has gone silent while its browser is still open
+# is restarted after about 15 to 20 s. Desktop screen blanking is checked on every
+# pass (it can start after the kiosk does), the panel is switched back on if
+# anything powers it off, Chromium draws its own pages (crash, error, new
+# window) dark, and every restart and its cause goes to the screen log on the
+# setup page.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 url="${FLIGHT_TRACKER_URL:-http://127.0.0.1:8741/?kiosk=1}"
 boot_page="${FLIGHT_TRACKER_BOOT_PAGE:-${here}/scripts/kiosk-boot.html}"
 watchdog="${FLIGHT_TRACKER_WATCHDOG:-1}"
-watch_grace="${FLIGHT_TRACKER_WATCHDOG_GRACE:-120}"
-watch_stale="${FLIGHT_TRACKER_WATCHDOG_STALE:-90}"
-watch_every="${FLIGHT_TRACKER_WATCHDOG_EVERY:-10}"
-watch_misses="${FLIGHT_TRACKER_WATCHDOG_MISSES:-3}"
+watch_grace="${FLIGHT_TRACKER_WATCHDOG_GRACE:-40}"
+watch_stale="${FLIGHT_TRACKER_WATCHDOG_STALE:-15}"
+watch_hang="${FLIGHT_TRACKER_WATCHDOG_HANG:-90}"
+watch_every="${FLIGHT_TRACKER_WATCHDOG_EVERY:-2}"
+watch_misses="${FLIGHT_TRACKER_WATCHDOG_MISSES:-2}"
 keep_open="${FLIGHT_TRACKER_KEEP_OPEN:-1}"
 config="${FLIGHT_TRACKER_CONFIG:-/etc/flight-tracker/config.json}"
 wait_seconds="${FLIGHT_TRACKER_DISPLAY_WAIT:-40}"
@@ -160,6 +174,7 @@ args=(
   --disable-backgrounding-occluded-windows
   --disable-renderer-backgrounding
   --default-background-color=0xFF050607
+  --force-dark-mode
   --check-for-update-interval=31536000
   --autoplay-policy=no-user-gesture-required
   --password-store=basic
@@ -194,36 +209,77 @@ fi
 # with no touch. That power-off is what shows as a white screen on this DSI
 # panel. Pausing swayidle is reversed when the kiosk exits; the user's
 # setting is not changed.
+# 1.0.25: 1.0.22 looked for swayidle once, when the kiosk started. The kiosk
+# service can start before the desktop runs its autostart, so swayidle was
+# often not running yet and was never paused. keep_panel_on now runs on every
+# watchdog pass: it pauses any swayidle of this user and turns the panel back
+# on if anything powered it off.
 blanking_paused=0
-pause_screen_blanking() {
-  if command -v wlopm >/dev/null 2>&1; then
-    wlopm --on '*' >/dev/null 2>&1 || true
+paused_pids=" "
+keep_panel_on() {
+  local pid state
+  if command -v pgrep >/dev/null 2>&1; then
+    for pid in $(pgrep -u "$uid" -x swayidle 2>/dev/null || true); do
+      state="$(awk '{print $3}' "/proc/${pid}/stat" 2>/dev/null || true)"
+      [[ "$state" == "T" || "$state" == "t" ]] && continue
+      if kill -STOP "$pid" 2>/dev/null; then
+        blanking_paused=1
+        if [[ "$paused_pids" != *" ${pid} "* ]]; then
+          paused_pids="${paused_pids}${pid} "
+          echo "Paused desktop screen blanking (swayidle ${pid}) while the kiosk is on." >&2
+          record_kiosk_event "blanking-paused"
+        fi
+      fi
+    done
   fi
-  if command -v pgrep >/dev/null 2>&1 && pgrep -x swayidle >/dev/null 2>&1; then
-    if pkill -STOP -x swayidle >/dev/null 2>&1; then
-      blanking_paused=1
-      echo "Paused desktop screen blanking while the kiosk is on." >&2
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wlopm >/dev/null 2>&1; then
+    if wlopm 2>/dev/null | awk '$2 == "off" { found = 1 } END { exit found ? 0 : 1 }'; then
+      wlopm --on '*' >/dev/null 2>&1 || true
+      echo "The screen had been powered off; turned it back on." >&2
+      record_kiosk_event "panel-off"
     fi
   fi
 }
+pause_screen_blanking() {
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wlopm >/dev/null 2>&1; then
+    wlopm --on '*' >/dev/null 2>&1 || true
+  fi
+  keep_panel_on
+}
 resume_screen_blanking() {
   if [[ "$blanking_paused" -eq 1 ]]; then
-    pkill -CONT -x swayidle >/dev/null 2>&1 || true
+    pkill -CONT -u "$uid" -x swayidle >/dev/null 2>&1 || true
     blanking_paused=0
+    paused_pids=" "
   fi
 }
-pause_screen_blanking
+
+# 1.0.25: a plain dark desktop behind Chromium while the kiosk runs, so the
+# second or two between closing and reopening the browser is dark, not the
+# desktop picture. Only when swaybg is installed; nothing is changed otherwise.
+backdrop_pid=""
+start_backdrop() {
+  [[ -n "${WAYLAND_DISPLAY:-}" ]] || return 0
+  [[ "${FLIGHT_TRACKER_BACKDROP:-1}" != "0" ]] || return 0
+  command -v swaybg >/dev/null 2>&1 || return 0
+  swaybg -c '#050607' -m solid_color >/dev/null 2>&1 &
+  backdrop_pid=$!
+}
+stop_backdrop() {
+  [[ -n "$backdrop_pid" ]] && kill "$backdrop_pid" 2>/dev/null || true
+  backdrop_pid=""
+}
 
 # Tell the display server the browser was restarted, so the setup page can
 # show it. Failures are ignored; a missing server must not block the screen.
 record_kiosk_event() {
-  local reason="$1"
+  local reason="$1" detail="${2:-}"
   command -v python3 >/dev/null 2>&1 || return 0
-  python3 - "$health_url" "$reason" << 'PY' >/dev/null 2>&1 || true
+  python3 - "$health_url" "$reason" "$detail" << 'PY' >/dev/null 2>&1 || true
 import json, sys, urllib.error, urllib.request
-health, reason = sys.argv[1], sys.argv[2]
+health, reason, detail = sys.argv[1], sys.argv[2], sys.argv[3]
 event = health.rsplit("/", 1)[0] + "/kiosk/event" if health.endswith("/api/health") else "http://127.0.0.1:8741/api/kiosk/event"
-data = json.dumps({"reason": reason}).encode()
+data = json.dumps({"reason": reason, "detail": detail}).encode()
 req = urllib.request.Request(event, data=data, method="POST", headers={"Content-Type": "application/json"})
 try:
     urllib.request.urlopen(req, timeout=2).read()
@@ -242,15 +298,18 @@ page = Path(sys.argv[1]).resolve().as_uri()
 print(page + "?next=" + urllib.parse.quote(sys.argv[2], safe=":/?="))' "$boot_page" "$url" 2>/dev/null || printf '%s' "$url")"
 fi
 
-# ok: the page checked in recently. stale: the server answers but the page
-# has not checked in. unknown: the server is down, busy, or too old to say.
+# ok: the page checked in recently. unknown: the server is down, busy, or
+# too old to say. crashed: neither the page nor its worker has checked in
+# (a crashed, white or error page). stuck: the worker still checks in but the
+# page itself has not for watch_hang seconds. busy: the page is late but its
+# worker is alive; give it until watch_hang.
 kiosk_state() {
-  python3 - "$health_url" "$watch_stale" << 'PY'
+  python3 - "$health_url" "$watch_stale" "$watch_hang" << 'PY'
 import json, sys, urllib.request
-url, stale = sys.argv[1], float(sys.argv[2])
+url, stale, hang = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
 try:
     with urllib.request.urlopen(url, timeout=3) as response:
-        body = json.loads(response.read(65536).decode("utf-8"))
+        body = json.loads(response.read(262144).decode("utf-8"))
 except Exception:
     print("unknown")
     sys.exit(0)
@@ -258,7 +317,15 @@ if not isinstance(body, dict) or body.get("ok") is not True or "kioskAge" not in
     print("unknown")
     sys.exit(0)
 age = body.get("kioskAge")
-print("stale" if age is None or float(age) > stale else "ok")
+worker = body.get("kioskWorkerAge")
+if age is not None and float(age) <= stale:
+    print("ok")
+elif age is not None and float(age) > hang:
+    print("stuck" if worker is not None and float(worker) <= stale else "crashed")
+elif worker is not None and float(worker) <= stale:
+    print("busy")
+else:
+    print("crashed")
 PY
 }
 
@@ -271,7 +338,7 @@ start_chrome() {
 stop_chrome() {
   [[ -n "${chrome_pid:-}" ]] || return 0
   kill -TERM "$chrome_pid" 2>/dev/null || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
+  for _ in 1 2 3 4 5 6; do
     kill -0 "$chrome_pid" 2>/dev/null || return 0
     sleep 0.5
   done
@@ -283,9 +350,14 @@ on_stop() {
   stopping=1
   stop_chrome
   resume_screen_blanking
+  stop_backdrop
   exit 0
 }
 trap on_stop TERM INT
+
+pause_screen_blanking
+start_backdrop
+record_kiosk_event "kiosk-start"
 
 # 1.0.22: keep the kiosk process running and reopen Chromium at once, both
 # when the watchdog fires and when Chromium exits on its own.
@@ -299,15 +371,22 @@ while [[ "$stopping" -eq 0 ]]; do
       wait $! || true
       [[ "$stopping" -eq 0 ]] || break
       kill -0 "$chrome_pid" 2>/dev/null || break
+      keep_panel_on
       now="$(date +%s)"
       (( now - launched < watch_grace )) && continue
-      case "$(kiosk_state)" in
-        stale) misses=$((misses + 1)) ;;
+      state="$(kiosk_state)"
+      case "$state" in
+        crashed|stuck) misses=$((misses + 1)) ;;
         *) misses=0 ;;
       esac
       if (( misses >= watch_misses )); then
-        echo "The display server is up, but the round screen has not checked in for over ${watch_stale}s. Restarting the browser." >&2
-        record_kiosk_event "no-check-in"
+        if [[ "$state" == "stuck" ]]; then
+          echo "The radar page has stopped responding for over ${watch_hang}s. Restarting the browser." >&2
+          record_kiosk_event "page-stuck"
+        else
+          echo "The display server is up, but the radar page has not checked in for over ${watch_stale}s. Restarting the browser." >&2
+          record_kiosk_event "page-crashed"
+        fi
         stop_chrome
         wait "$chrome_pid" 2>/dev/null || true
         chrome_pid=""
@@ -321,11 +400,12 @@ while [[ "$stopping" -eq 0 ]]; do
     chrome_pid=""
     if [[ "$keep_open" != "1" ]]; then
       resume_screen_blanking
+      stop_backdrop
       exit "$status"
     fi
     if [[ "$stopping" -eq 0 ]]; then
       echo "The browser exited (${status}). Opening it again." >&2
-      record_kiosk_event "browser-exited"
+      record_kiosk_event "browser-exited" "exit status ${status}"
     fi
   fi
   [[ "$stopping" -eq 0 ]] || break
@@ -333,4 +413,5 @@ while [[ "$stopping" -eq 0 ]]; do
   sleep 0.5
 done
 resume_screen_blanking
+stop_backdrop
 exit 0

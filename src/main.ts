@@ -24,7 +24,7 @@ import {
   type UpdateView,
 } from "./updatepop";
 import { recordTrails as addTrailPoints, trailLines, type TrailPoint } from "./trails";
-import { MAVERICK_LEGEND, iconSetId, paintAircraftIcon, type IconSetId, type MaverickMark } from "./icons";
+import { MAVERICK_LEGEND, clearSpriteCache, iconSetId, paintAircraftIcon, spriteCacheSize, type IconSetId, type MaverickMark } from "./icons";
 import { MAX_RANGE_NM, MIN_RANGE_NM, RANGE_STEPS, resolveRings, snapRange } from "./rings";
 import { bearingDeg, haversineNm } from "./geo";
 import {
@@ -875,7 +875,10 @@ function noteMeasure(now: number, list: Aircraft[], work: number): void {
 
 let sized = 0;
 let lastFrame = 0;
+/** 1.0.25: when the page last got a frame from the browser (sent with each check-in). */
+let lastFrameAt = performance.now();
 function frame(now: number): void {
+  lastFrameAt = performance.now();
   if (FRAME_CAP_MS && lastDraw && now - lastDraw < FRAME_CAP_MS) {
     requestAnimationFrame(frame);
     return;
@@ -1748,23 +1751,79 @@ async function loadDisplay(): Promise<boolean> {
  * recovers without a power cycle.
  *
  * 1.0.22: also take a screen wake lock so the desktop does not power off
- * the panel, and send the ping from a worker so a busy or hidden main
- * thread is less likely to miss a check-in. The kiosk is also started
- * with Chromium flags that turn off background timer throttling.
+ * the panel. The kiosk is also started with Chromium flags that turn off
+ * background timer throttling.
+ *
+ * 1.0.25: the check-in that counts comes from the page itself (from=main),
+ * every 3 seconds, with how long ago it last drew a frame and how much memory
+ * it uses. 1.0.22 also checked in from a worker, which kept answering while
+ * the page itself was stuck, so a stuck page was never restarted. The worker
+ * still checks in, but separately (from=worker), only so kiosk.sh can tell a
+ * crashed page (both silent: restart within seconds) from a busy one.
  */
+const KIOSK_PING_MS = 3000;
+
+function pingUrl(): string {
+  const q = new URLSearchParams({ from: "main" });
+  q.set("frame", String(Math.round((performance.now() - lastFrameAt) / 100) / 10));
+  q.set("up", String(Math.round(performance.now() / 1000)));
+  const mem = (performance as Performance & { memory?: { usedJSHeapSize?: number } }).memory;
+  if (mem?.usedJSHeapSize) q.set("heap", String(Math.round(mem.usedJSHeapSize / 1e5) / 10));
+  q.set("sprites", String(spriteCacheSize()));
+  q.set("vis", document.visibilityState === "visible" ? "1" : "0");
+  return "/api/kiosk/ping?" + q.toString();
+}
+
+/** 1.0.25: add a line to the screen log on the setup page. Failures are ignored. */
+function reportKioskEvent(reason: string, detail = ""): void {
+  if (!kiosk || captureMode) return;
+  void fetch("/api/kiosk/event", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason, detail: detail.slice(0, 200) }),
+    keepalive: true,
+  }).catch(() => undefined);
+}
+
+/**
+ * 1.0.25: if the browser drops the radar's drawing surface (low memory or a
+ * graphics reset), the canvas goes blank. Forget every cached picture when it
+ * comes back, and reload the page (dark background, a few seconds) if it does
+ * not come back within 3 seconds.
+ */
+const CANVAS_RELOAD_MS = 3000;
+function watchCanvasLoss(): void {
+  let reloadTimer = 0;
+  canvas.addEventListener("contextlost", () => {
+    reportKioskEvent("canvas-lost");
+    window.clearTimeout(reloadTimer);
+    reloadTimer = window.setTimeout(() => {
+      reportKioskEvent("canvas-reload");
+      window.setTimeout(() => location.reload(), 300);
+    }, CANVAS_RELOAD_MS);
+  });
+  canvas.addEventListener("contextrestored", () => {
+    window.clearTimeout(reloadTimer);
+    radar.resetCaches();
+    clearSpriteCache();
+    reportKioskEvent("canvas-restored");
+  });
+}
+
 function startKioskHeartbeat(): void {
   if (!kiosk || captureMode) return;
+  watchCanvasLoss();
   const beat = () => {
-    void fetch("/api/kiosk/ping", { cache: "no-store" }).catch(() => undefined);
+    void fetch(pingUrl(), { cache: "no-store" }).catch(() => undefined);
   };
   beat();
-  window.setInterval(beat, 5000);
+  window.setInterval(beat, KIOSK_PING_MS);
   document.addEventListener("visibilitychange", beat);
   try {
-    const src = "setInterval(function () { fetch('/api/kiosk/ping', { cache: 'no-store' }).catch(function () {}); }, 5000);";
+    const src = "setInterval(function () { fetch('/api/kiosk/ping?from=worker', { cache: 'no-store' }).catch(function () {}); }, 3000);";
     new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
   } catch {
-    // Workers can be missing; the timer above still runs.
+    // Workers can be missing; the page's own check-in above still runs.
   }
   const lock = async () => {
     const api = (navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<unknown> } }).wakeLock;

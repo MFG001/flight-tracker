@@ -56,15 +56,17 @@ class IdleKioskScriptTests(unittest.TestCase):
     def test_kiosk_pauses_desktop_screen_blanking(self) -> None:
         kiosk = (ROOT / "scripts/kiosk.sh").read_text()
         self.assertIn("pause_screen_blanking", kiosk)
-        self.assertIn("pkill -STOP -x swayidle", kiosk)
-        self.assertIn("pkill -CONT -x swayidle", kiosk)
+        # 1.0.25: each swayidle of this user is stopped by pid on every pass.
+        self.assertIn('kill -STOP "$pid"', kiosk)
+        self.assertIn('pkill -CONT -u "$uid" -x swayidle', kiosk)
         self.assertIn("wlopm --on", kiosk)
         self.assertIn("resume_screen_blanking", kiosk)
 
     def test_kiosk_reopens_the_browser_without_exiting(self) -> None:
         kiosk = (ROOT / "scripts/kiosk.sh").read_text()
         self.assertIn("record_kiosk_event", kiosk)
-        self.assertIn("no-check-in", kiosk)
+        # 1.0.25: no-check-in became page-crashed / page-stuck.
+        self.assertIn("page-crashed", kiosk)
         self.assertIn("browser-exited", kiosk)
         self.assertNotIn("exit 1", kiosk.split("record_kiosk_event")[-1])
         self.assertIn('FLIGHT_TRACKER_KEEP_OPEN:-1', kiosk)
@@ -76,9 +78,12 @@ class PauseBlankingTests(KioskHarness):
             "exit 0\n",
             FLIGHT_TRACKER_KEEP_OPEN="0",
         )
+        # 1.0.25: a real process stands in for swayidle; kiosk.sh stops it by pid.
+        idle = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (idle.kill(), idle.wait()))
         _exe = tmp / "bin"
         for name, body in {
-            "pgrep": f'echo "fake"; echo pgrep "$@" >> {tmp}/blank.log; exit 0\n',
+            "pgrep": f'echo {idle.pid}; echo pgrep "$@" >> {tmp}/blank.log; exit 0\n',
             "pkill": f'echo pkill "$@" >> {tmp}/blank.log; exit 0\n',
             "wlopm": f'echo wlopm "$@" >> {tmp}/blank.log; exit 0\n',
         }.items():
@@ -95,10 +100,11 @@ class PauseBlankingTests(KioskHarness):
         self.assertEqual(result.returncode, 0, result.stderr)
         log = (tmp / "blank.log").read_text()
         self.assertIn("wlopm --on *", log)
-        self.assertIn("pkill -STOP -x swayidle", log)
+        self.assertIn("-x swayidle", log)
         self.assertIn("Paused desktop screen blanking", result.stderr)
         # The script resumes blanking when it exits.
-        self.assertIn("pkill -CONT -x swayidle", log)
+        self.assertIn("pkill -CONT -u", log)
+        os.kill(idle.pid, signal.SIGCONT)
 
 
 class RestartLoopTests(KioskHarness):
@@ -191,7 +197,8 @@ class DisplayAndSetupTests(unittest.TestCase):
         self.assertIn("wakeLock", main)
         self.assertIn('request("screen")', main)
         self.assertIn("new Worker(", main)
-        self.assertIn("fetch('/api/kiosk/ping'", main)
+        # 1.0.25: the worker's check-in is marked so it cannot hide a stuck page.
+        self.assertIn("fetch('/api/kiosk/ping?from=worker'", main)
 
     def test_built_bundle_has_the_wake_lock(self) -> None:
         bundles = list((ROOT / "dist/assets").glob("index-*.js"))

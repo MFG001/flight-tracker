@@ -49,7 +49,7 @@ except ImportError:
     from server.backlight import list_nodes, write_nodes
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "FlightTracker/1.0.24 (personal flight display; Maverick Field Gear)"
+USER_AGENT = "FlightTracker/1.0.25 (personal flight display; Maverick Field Gear)"
 TILE_LIMIT = 2_000_000
 FEED_LIMIT = 6_000_000
 
@@ -112,6 +112,27 @@ MIME = {
 }
 
 
+def read_oom_kills() -> int | None:
+    """1.0.25: how many times the kernel has closed a program for lack of memory since boot."""
+    try:
+        for line in Path("/proc/vmstat").read_text(encoding="ascii").splitlines():
+            if line.startswith("oom_kill "):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def read_mem_available_mb() -> int | None:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 class App:
     def __init__(self, args: argparse.Namespace) -> None:
         self.dist = Path(args.dist).resolve()
@@ -130,6 +151,14 @@ class App:
         self.kiosk_restarts = 0
         self.kiosk_last_restart: float | None = None
         self.kiosk_last_reason = ""
+        # 1.0.25: the worker's own check-in (only used to tell a crashed page
+        # from a busy one), what the page last reported, and a short screen
+        # log kept on disk so it survives a restart of this server or a reboot.
+        self.kiosk_worker_seen: float | None = None
+        self.kiosk_page: dict[str, float] = {}
+        self.kiosk_events_path = Path(args.cache).resolve() / "kiosk-events.json"
+        self.kiosk_events: list[dict[str, Any]] = self._load_kiosk_events()
+        self._oom_seen = read_oom_kills()
         self.lock = threading.Lock()
         self.sample = json.loads(self.sample_path.read_text(encoding="utf-8"))["aircraft"]
         self.config = self._load_config()
@@ -148,10 +177,44 @@ class App:
         self._applied_brightness = None
         self.apply_effective_brightness()
 
+    # Events that mean the browser was opened again (counted as restarts).
     KIOSK_REASONS = {
         "no-check-in": "The round screen had not checked in, so the browser was restarted.",
         "browser-exited": "The browser exited, so it was opened again.",
+        "page-crashed": "The radar page stopped (the browser showed a crashed or blank page), so the browser was restarted.",
+        "page-stuck": "The radar page stopped responding, so the browser was restarted.",
+        "canvas-reload": "The radar picture was lost and did not come back, so the page was reloaded.",
     }
+    # 1.0.25: events that are only logged.
+    KIOSK_NOTES = {
+        "kiosk-start": "The round screen was started (power-on or a restart of the screen service).",
+        "panel-off": "Something powered the screen off (desktop screen blanking), so it was turned back on.",
+        "blanking-paused": "Desktop screen blanking was found running and was paused while the radar is on.",
+        "canvas-lost": "The browser dropped the radar picture (low memory or a graphics reset).",
+        "canvas-restored": "The radar picture came back.",
+    }
+    KIOSK_LOG_LIMIT = 40
+
+    def _load_kiosk_events(self) -> list[dict[str, Any]]:
+        try:
+            data = json.loads(self.kiosk_events_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(data, list):
+            return []
+        keep = []
+        for item in data[-self.KIOSK_LOG_LIMIT:]:
+            if isinstance(item, dict) and item.get("reason") in {**self.KIOSK_REASONS, **self.KIOSK_NOTES}:
+                keep.append({k: item[k] for k in ("at", "reason", "detail", "version") if k in item})
+        return keep
+
+    def _save_kiosk_events(self) -> None:
+        try:
+            tmp = self.kiosk_events_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.kiosk_events[-self.KIOSK_LOG_LIMIT:]), encoding="utf-8")
+            os.replace(tmp, self.kiosk_events_path)
+        except OSError:
+            pass
 
     def kiosk_age(self) -> float | None:
         """Seconds since the round screen's page last checked in, or None if it never did."""
@@ -160,15 +223,82 @@ class App:
             return None
         return round(max(0.0, time.monotonic() - seen), 1)
 
-    def record_kiosk_event(self, reason: str) -> tuple[dict[str, object], int]:
-        """Record a browser restart from kiosk.sh. Only known reasons are stored."""
+    def kiosk_worker_age(self) -> float | None:
+        seen = self.kiosk_worker_seen
+        if seen is None:
+            return None
+        return round(max(0.0, time.monotonic() - seen), 1)
+
+    def note_kiosk_ping(self, query: dict[str, list[str]]) -> None:
+        """1.0.25: a check-in. from=worker only proves the browser process is alive."""
+        source = (query.get("from") or ["main"])[0]
+        now = time.monotonic()
+        if source == "worker":
+            self.kiosk_worker_seen = now
+            return
+        self.kiosk_seen = now
+        page: dict[str, float] = {}
+        for key in ("frame", "heap", "up", "sprites", "vis"):
+            try:
+                value = float((query.get(key) or [""])[0])
+            except ValueError:
+                continue
+            if math.isfinite(value):
+                page[key] = round(min(max(value, 0.0), 1e7), 1)
+        self.kiosk_page = page
+
+    def _event_detail(self, reason: str, detail: str) -> str:
+        parts = []
+        clean = "".join(ch for ch in str(detail or "") if ch.isprintable())[:200].strip()
+        if clean:
+            parts.append(clean)
+        if reason in self.KIOSK_REASONS:
+            oom = read_oom_kills()
+            if oom is not None and self._oom_seen is not None and oom > self._oom_seen:
+                parts.append(f"the Pi ran out of memory and closed a program {oom - self._oom_seen} time(s)")
+            if oom is not None:
+                self._oom_seen = oom
+            page = self.kiosk_page
+            if page.get("heap") is not None:
+                parts.append(f"page memory {page['heap']:g} MB")
+            if page.get("up") is not None:
+                parts.append(f"page had been up {int(page['up'])}s")
+            avail = read_mem_available_mb()
+            if avail is not None:
+                parts.append(f"{avail} MB free")
+        return "; ".join(parts)[:300]
+
+    def record_kiosk_event(self, reason: str, detail: str = "") -> tuple[dict[str, object], int]:
+        """Record a browser restart or a screen note from kiosk.sh or the page."""
         key = str(reason or "")
-        if key not in self.KIOSK_REASONS:
+        if key not in self.KIOSK_REASONS and key not in self.KIOSK_NOTES:
             return {"error": "Unknown reason"}, 400
-        self.kiosk_restarts += 1
-        self.kiosk_last_restart = time.monotonic()
-        self.kiosk_last_reason = key
+        text = self._event_detail(key, detail)
+        with self.lock:
+            if key in self.KIOSK_REASONS:
+                self.kiosk_restarts += 1
+                self.kiosk_last_restart = time.monotonic()
+                self.kiosk_last_reason = key
+            self.kiosk_events.append({"at": round(time.time(), 1), "reason": key, "detail": text, "version": running_version()})
+            del self.kiosk_events[:-self.KIOSK_LOG_LIMIT]
+            self._save_kiosk_events()
+        print(f"screen: {key}{' (' + text + ')' if text else ''}", flush=True)
         return {"ok": True, **self.kiosk_status()}, 200
+
+    def kiosk_log(self) -> list[dict[str, Any]]:
+        """Newest first, with the plain-words meaning of each line."""
+        out = []
+        for item in reversed(self.kiosk_events[-self.KIOSK_LOG_LIMIT:]):
+            reason = item.get("reason", "")
+            out.append({
+                "at": item.get("at"),
+                "reason": reason,
+                "restart": reason in self.KIOSK_REASONS,
+                "text": self.KIOSK_REASONS.get(reason) or self.KIOSK_NOTES.get(reason, ""),
+                "detail": item.get("detail", ""),
+                "version": item.get("version", ""),
+            })
+        return out
 
     def kiosk_status(self) -> dict[str, object]:
         last = None
@@ -176,9 +306,12 @@ class App:
             last = round(max(0.0, time.monotonic() - self.kiosk_last_restart), 1)
         return {
             "kioskAge": self.kiosk_age(),
+            "kioskWorkerAge": self.kiosk_worker_age(),
+            "kioskFrameAge": self.kiosk_page.get("frame"),
             "kioskRestarts": self.kiosk_restarts,
             "kioskLastRestartAge": last,
             "kioskLastReason": self.KIOSK_REASONS.get(self.kiosk_last_reason, ""),
+            "kioskLog": self.kiosk_log()[:15],
             "uptime": round(max(0.0, time.monotonic() - self.started), 1),
         }
 
@@ -1280,7 +1413,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self._file(ROOT / "setup" / "index.html", "text/html; charset=utf-8")
                 return
             if path == "/api/kiosk/ping":
-                app.kiosk_seen = time.monotonic()
+                app.note_kiosk_ping(query)
                 self._json({"ok": True})
                 return
             if path == "/api/health":
@@ -1441,7 +1574,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self._json({"ok": True})
                 return
             if parsed.path == "/api/kiosk/event":
-                body, status = app.record_kiosk_event(str((payload or {}).get("reason") or ""))
+                payload = payload if isinstance(payload, dict) else {}
+                body, status = app.record_kiosk_event(str(payload.get("reason") or ""), str(payload.get("detail") or ""))
                 self._json(body, status)
                 return
             if parsed.path == "/api/updates/check":
