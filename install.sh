@@ -76,6 +76,8 @@ if command -v apt-get >/dev/null 2>&1; then
   apt-get install -y python3-gpiozero || echo "python3-gpiozero is unavailable; GPIO stays off until it is installed."
   # wlr-randr rotates the panel from kiosk.sh; Raspberry Pi OS desktop ships it.
   apt-get install -y wlr-randr || echo "wlr-randr is unavailable; kanshi still applies the rotation at login."
+  # 1.0.26: a plain dark backdrop behind the browser while it restarts.
+  apt-get install -y swaybg || echo "swaybg is unavailable; the screen is still dark between browser restarts on a bare desktop."
 fi
 
 if [[ ! -f "$ROOT/dist/index.html" ]]; then

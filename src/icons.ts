@@ -123,10 +123,20 @@ function makeSprite(
   options: { fill: string; military: boolean; emergency: boolean; mark?: MaverickMark },
   deg: number,
   scale: number,
+  reuse?: HTMLCanvasElement | OffscreenCanvas | null,
 ): HTMLCanvasElement | OffscreenCanvas | null {
   const size = SPRITE_PX * scale;
   let canvas: HTMLCanvasElement | OffscreenCanvas;
-  if (typeof OffscreenCanvas !== "undefined") canvas = new OffscreenCanvas(size, size);
+  if (reuse && reuse.width === size && reuse.height === size) {
+    // 1.0.26: repaint a picture that just left the cache instead of making a
+    // new one, so a long run does not keep allocating small canvases.
+    canvas = reuse;
+    const old = canvas.getContext("2d") as CanvasRenderingContext2D | null;
+    if (old) {
+      old.setTransform(1, 0, 0, 1, 0, 0);
+      old.clearRect(0, 0, size, size);
+    }
+  } else if (typeof OffscreenCanvas !== "undefined") canvas = new OffscreenCanvas(size, size);
   else if (typeof document !== "undefined") {
     canvas = document.createElement("canvas");
     canvas.width = size;
@@ -164,8 +174,19 @@ export function paintAircraftIconFast(
   const key = `${kind}|${mark}|${options.fill}|${options.military ? 1 : 0}|${options.emergency ? 1 : 0}|${scale}|${bucket}`;
   let sprite = sprites.get(key);
   if (sprite === undefined) {
-    if (sprites.size >= SPRITE_LIMIT) sprites.clear();
-    sprite = makeSprite(kind, { ...options, mark }, bucket, scale);
+    // 1.0.26: least recently used out (1.0.24 and 1.0.25 emptied the whole
+    // cache and painted every picture again), and its canvas is reused.
+    let reuse: HTMLCanvasElement | OffscreenCanvas | null = null;
+    while (sprites.size >= SPRITE_LIMIT) {
+      const oldest = sprites.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      reuse = sprites.get(oldest) ?? reuse;
+      sprites.delete(oldest);
+    }
+    sprite = makeSprite(kind, { ...options, mark }, bucket, scale, reuse);
+    sprites.set(key, sprite);
+  } else if (sprites.size > SPRITE_LIMIT / 2) {
+    sprites.delete(key);
     sprites.set(key, sprite);
   }
   if (!sprite) {

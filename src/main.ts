@@ -183,6 +183,8 @@ let mapRequested = false;
 let wxRequested = false;
 const inflight = { map: 0, weather: 0 };
 const images = new Map<string, HTMLImageElement>();
+/** 1.0.26: most map and radar pictures kept at once (about 60 MB decoded at most). */
+const IMAGE_LIMIT = 240;
 let toastTimer = 0;
 let saveTimer = 0;
 
@@ -623,10 +625,20 @@ function activeIconSet(): IconSetId {
   return iconSetId(params.get("icons") || config.icons);
 }
 
+/**
+ * 1.0.26: the legend is painted once per icon set. Through 1.0.25 it was
+ * rebuilt on every status update (once a second), which made 9 new canvases
+ * and 18 page elements a second, about 32,000 canvases an hour, for the
+ * browser to clean up.
+ */
+let legendPainted: string | null = null;
+
 function paintLegend(): void {
   const list = document.querySelector<HTMLElement>("#icon-legend");
   if (!list) return;
   const set = activeIconSet();
+  if (legendPainted === set && list.childElementCount === MAVERICK_LEGEND.length) return;
+  legendPainted = set;
   list.replaceChildren();
   for (const item of MAVERICK_LEGEND) appendLegendIcon(list, item.kind, set, item.label, item.mark);
 }
@@ -825,6 +837,18 @@ function getTile(req: TileRequest): HTMLImageElement | null {
       done();
     };
     image.src = url;
+    images.set(url, image);
+    // 1.0.26: keep at most IMAGE_LIMIT map and radar pictures (oldest used
+    // first out). Each decoded picture is about 256 KB outside the page's
+    // own memory count; after many range changes the kiosk kept them all.
+    while (images.size > IMAGE_LIMIT) {
+      const oldest = images.keys().next().value as string | undefined;
+      if (oldest === undefined || oldest === url) break;
+      images.delete(oldest);
+    }
+  } else if (images.size > IMAGE_LIMIT / 2) {
+    // Most recently used goes to the back of the line.
+    images.delete(url);
     images.set(url, image);
   }
   if (image.dataset.bad === "1" || !image.complete || image.naturalWidth === 0) return null;

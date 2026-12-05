@@ -78,12 +78,13 @@ class FakeServer:
 
 
 class VersionTests(unittest.TestCase):
-    def test_version_is_1025_everywhere(self) -> None:
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.0.25")
-        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], "1.0.25")
-        lock = json.loads((ROOT / "package-lock.json").read_text())
-        self.assertEqual((lock["version"], lock["packages"][""]["version"]), ("1.0.25", "1.0.25"))
-        self.assertIn("FlightTracker/1.0.25 ", (ROOT / "server/flighttracker.py").read_text())
+    def test_version_is_at_least_1025_everywhere(self) -> None:
+        # 1.0.26 moved on; test_v1026 pins the exact number.
+        def key(text: str) -> tuple[int, ...]:
+            return tuple(int(x) for x in text.split("."))
+
+        self.assertGreaterEqual(key((ROOT / "VERSION").read_text().strip()), (1, 0, 25))
+        self.assertGreaterEqual(key(json.loads((ROOT / "package.json").read_text())["version"]), (1, 0, 25))
 
 
 class KioskScriptTextTests(unittest.TestCase):
@@ -91,7 +92,8 @@ class KioskScriptTextTests(unittest.TestCase):
         self.kiosk = (ROOT / "scripts/kiosk.sh").read_text()
 
     def test_watchdog_reacts_in_seconds_not_minutes(self) -> None:
-        self.assertIn('FLIGHT_TRACKER_WATCHDOG_STALE:-15}', self.kiosk)
+        # 1.0.26: 15 s without the guard, 40 s as the guard's backup.
+        self.assertIn("watch_stale=15", self.kiosk)
         self.assertIn('FLIGHT_TRACKER_WATCHDOG_EVERY:-2}', self.kiosk)
         self.assertIn('FLIGHT_TRACKER_WATCHDOG_MISSES:-2}', self.kiosk)
         self.assertIn('FLIGHT_TRACKER_WATCHDOG_GRACE:-40}', self.kiosk)
@@ -133,6 +135,7 @@ class WatchdogTests(KioskHarness):
             FLIGHT_TRACKER_WATCHDOG_EVERY="0.2",
             FLIGHT_TRACKER_HEALTH_URL=server.url,
             FLIGHT_TRACKER_BACKDROP="0",
+            FLIGHT_TRACKER_GUARD="0",
         )
         if wlopm is not None:
             _exe(tmp / "bin", "wlopm", wlopm)
@@ -208,6 +211,7 @@ class WatchdogTests(KioskHarness):
             FLIGHT_TRACKER_WATCHDOG_EVERY="0.2",
             FLIGHT_TRACKER_HEALTH_URL=server.url,
             FLIGHT_TRACKER_BACKDROP="0",
+            FLIGHT_TRACKER_GUARD="0",
         )
         _exe(tmp / "bin", "pgrep", f'[[ -f {pidfile} ]] && cat {pidfile}; exit 0\n')
         _exe(tmp / "bin", "pkill", "exit 0\n")
@@ -324,7 +328,7 @@ class ServerScreenLogTests(unittest.TestCase):
         self.assertIn("page memory 20 MB", log[1]["detail"])
         self.assertIn("page had been up 600s", log[1]["detail"])
         self.assertLessEqual(len(log[0]["detail"]), 300)
-        self.assertEqual(log[1]["version"], "1.0.25")
+        self.assertTrue(log[1]["version"].startswith("1.0."))
         self.assertTrue(log[1]["text"])
         self.assertGreater(log[1]["at"], 1.7e9)
         # The log survives a restart of the display server.

@@ -24,6 +24,12 @@
 # must restart it does so at once on a dark start page, without exiting
 # to systemd.
 #
+# 1.0.26 (white for about 30 seconds): the crashed page was still white on
+# the Pi, because Chromium there follows the light desktop theme and
+# --force-dark-mode does not change the crashed page with that theme. Now
+# Chromium's own pages are pinned dark in its preferences, and a guard
+# replaces a crashed or stuck radar tab in place, without closing the window.
+#
 # 1.0.25 (white for about 3 minutes, then the screen came back): when the
 # radar page itself died (a crashed page shows as white in Chromium), the
 # watchdog needed 90 s without a check-in plus three 10 s checks, then a
@@ -42,7 +48,7 @@ url="${FLIGHT_TRACKER_URL:-http://127.0.0.1:8741/?kiosk=1}"
 boot_page="${FLIGHT_TRACKER_BOOT_PAGE:-${here}/scripts/kiosk-boot.html}"
 watchdog="${FLIGHT_TRACKER_WATCHDOG:-1}"
 watch_grace="${FLIGHT_TRACKER_WATCHDOG_GRACE:-40}"
-watch_stale="${FLIGHT_TRACKER_WATCHDOG_STALE:-15}"
+watch_stale="${FLIGHT_TRACKER_WATCHDOG_STALE:-}"
 watch_hang="${FLIGHT_TRACKER_WATCHDOG_HANG:-90}"
 watch_every="${FLIGHT_TRACKER_WATCHDOG_EVERY:-2}"
 watch_misses="${FLIGHT_TRACKER_WATCHDOG_MISSES:-2}"
@@ -92,32 +98,63 @@ fi
 
 # After a power loss Chromium can refuse to start (stale SingletonLock) or
 # show the "Restore pages?" / start page instead of the radar. Clear those.
+# 1.0.26: also pin Chromium's own pages (crashed page, error page, new
+# window) to the dark scheme with the plain built-in theme. On Raspberry Pi
+# OS Chromium follows the desktop (GTK) theme, which is light, and with that
+# theme --force-dark-mode does not darken the crashed page: it stayed white.
 chrome_config="${XDG_CONFIG_HOME:-$HOME/.config}"
+case "$chrome" in
+  google-chrome*) own_profile="google-chrome" ;;
+  *) own_profile="chromium" ;;
+esac
 for profile in chromium chromium-browser google-chrome; do
   dir="${chrome_config}/${profile}"
+  if [[ "$profile" == "$own_profile" ]]; then
+    mkdir -p "$dir/Default" 2>/dev/null || true
+  fi
   [[ -d "$dir" ]] || continue
   rm -f "$dir/SingletonLock" "$dir/SingletonSocket" "$dir/SingletonCookie"
   pref="$dir/Default/Preferences"
-  if [[ -f "$pref" ]] && command -v python3 >/dev/null 2>&1; then
+  if [[ -d "$dir/Default" ]] && command -v python3 >/dev/null 2>&1; then
     python3 - "$pref" << 'PY' || true
 import json, os, sys
 path = sys.argv[1]
-try:
-    with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
-except Exception:
+data = {}
+if os.path.exists(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception:
+        sys.exit(0)
+if not isinstance(data, dict):
     sys.exit(0)
-profile = data.get("profile")
-if not isinstance(profile, dict):
-    profile = {}
-    data["profile"] = profile
 changed = False
-if profile.get("exited_cleanly") is not True:
-    profile["exited_cleanly"] = True
-    changed = True
-if profile.get("exit_type") != "Normal":
-    profile["exit_type"] = "Normal"
-    changed = True
+
+def section(parent, key):
+    global changed
+    value = parent.get(key)
+    if not isinstance(value, dict):
+        value = {}
+        parent[key] = value
+        changed = True
+    return value
+
+def pin(parent, key, value):
+    global changed
+    if parent.get(key) != value:
+        parent[key] = value
+        changed = True
+
+profile = section(data, "profile")
+pin(profile, "exited_cleanly", True)
+pin(profile, "exit_type", "Normal")
+# Dark color scheme (2) and the built-in theme instead of the desktop's.
+theme = section(section(data, "browser"), "theme")
+pin(theme, "color_scheme", 2)
+pin(theme, "color_scheme2", 2)
+ext_theme = section(section(data, "extensions"), "theme")
+pin(ext_theme, "system_theme", 0)
+pin(ext_theme, "use_system", False)
 if not changed:
     sys.exit(0)
 tmp = path + ".tmp"
@@ -331,8 +368,31 @@ PY
 
 # Restart Chromium in this process. Exiting for systemd adds a multi-second
 # gap where the desktop (often a light or white frame) is on screen.
+# 1.0.26: Chromium runs under scripts/kiosk_guard.py, which talks to it over
+# a private pipe (no network port). When the radar tab crashes or stops
+# answering, the guard opens a fresh dark radar tab in the same window and
+# closes the broken one, within about a second for a crash. The window never
+# closes, so neither the crashed page nor the desktop is shown. The watchdog
+# below stays as the backup. FLIGHT_TRACKER_GUARD=0 turns the guard off.
+guard="${here}/scripts/kiosk_guard.py"
+event_url="${health_url%/api/health}/api/kiosk/event"
+[[ "$health_url" == */api/health ]] || event_url="http://127.0.0.1:8741/api/kiosk/event"
+guard_on=0
+if [[ "${FLIGHT_TRACKER_GUARD:-1}" != "0" && -f "$guard" ]] && command -v python3 >/dev/null 2>&1; then
+  guard_on=1
+fi
+# With the guard on, the watchdog is only the backup (the guard replaces a
+# crashed tab in under a second and a stuck one in about 10 to 16 s), so it
+# waits 40 s; without the guard it acts after 15 s as in 1.0.25.
+if [[ -z "$watch_stale" ]]; then
+  if [[ "$guard_on" -eq 1 ]]; then watch_stale=40; else watch_stale=15; fi
+fi
 start_chrome() {
-  "$chrome" "${args[@]}" "$start_url" &
+  if [[ "$guard_on" -eq 1 ]]; then
+    python3 "$guard" --start-url "$start_url" --event-url "$event_url" -- "$chrome" "${args[@]}" "$start_url" &
+  else
+    "$chrome" "${args[@]}" "$start_url" &
+  fi
   chrome_pid=$!
 }
 stop_chrome() {

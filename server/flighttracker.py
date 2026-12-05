@@ -49,7 +49,7 @@ except ImportError:
     from server.backlight import list_nodes, write_nodes
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "FlightTracker/1.0.25 (personal flight display; Maverick Field Gear)"
+USER_AGENT = "FlightTracker/1.0.26 (personal flight display; Maverick Field Gear)"
 TILE_LIMIT = 2_000_000
 FEED_LIMIT = 6_000_000
 
@@ -184,6 +184,10 @@ class App:
         "page-crashed": "The radar page stopped (the browser showed a crashed or blank page), so the browser was restarted.",
         "page-stuck": "The radar page stopped responding, so the browser was restarted.",
         "canvas-reload": "The radar picture was lost and did not come back, so the page was reloaded.",
+        # 1.0.26: kiosk_guard.py replaces the tab in place; the window stays open.
+        "tab-recovered": "The radar page crashed and was reopened at once in the same window.",
+        "tab-unresponsive": "The radar page stopped responding and was reopened in the same window.",
+        "crash-loop": "The radar page kept crashing, so the browser was restarted.",
     }
     # 1.0.25: events that are only logged.
     KIOSK_NOTES = {
@@ -192,6 +196,11 @@ class App:
         "blanking-paused": "Desktop screen blanking was found running and was paused while the radar is on.",
         "canvas-lost": "The browser dropped the radar picture (low memory or a graphics reset).",
         "canvas-restored": "The radar picture came back.",
+        # 1.0.26: from kiosk_guard.py.
+        "browser-start": "The browser started.",
+        "gpu-crashed": "The browser's drawing process reported a problem.",
+        "renderer-log": "The browser logged that a page process ended.",
+        "network-crashed": "The browser's network process restarted.",
     }
     KIOSK_LOG_LIMIT = 40
 
