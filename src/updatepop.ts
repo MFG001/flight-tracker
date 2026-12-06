@@ -57,6 +57,9 @@ export function installPercent(view: Pick<UpdateView, "stage" | "step" | "receiv
   const step = installStep(view);
   let within = 0.15;
   if (view.stage === "downloading" && view.total > 0) within = Math.max(0, Math.min(1, view.received / view.total));
+  // 1.0.27: the unpack in Step 3 reports files done.
+  const files = (view as { files?: number }).files ?? 0;
+  if (view.stage === "verifying" && files > 0) within = Math.max(0.15, Math.min(1, ((view as { unpacked?: number }).unpacked ?? 0) / files));
   return Math.round(((step - 1 + within) / 4) * 100);
 }
 

@@ -408,19 +408,28 @@ def pack_tree(source: Path, dest: Path) -> None:
             archive.add(path, arcname=str(rel), recursive=False)
 
 
-def safe_extract(archive_path: Path, dest: Path) -> None:
+def safe_extract(archive_path: Path, dest: Path, progress: Callable[[int, int], None] | None = None) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive_path, "r:gz") as archive:
+        members = archive.getmembers()
         try:
-            trust.check_members(archive.getmembers())
+            trust.check_members(members)
         except trust.TrustError as exc:
             raise UpdateError(str(exc)) from exc
-        for member in archive.getmembers():
+        for member in members:
             name = member.name
             parts = Path(name).parts
             if name.startswith("/") or ".." in parts or member.issym() or member.islnk():
                 raise UpdateError("Archive contains an unsafe path")
-        archive.extractall(dest, filter="data")
+        if progress is None:
+            archive.extractall(dest, filter="data")
+            return
+        # 1.0.27: one file at a time so the Software card can show progress.
+        total = len(members)
+        progress(0, total)
+        for index, member in enumerate(members, 1):
+            archive.extract(member, dest, filter="data")
+            progress(index, total)
 
 
 def switch_current(root: Path, release: Path) -> None:
@@ -695,6 +704,16 @@ class _Stages:
         if received and not done and time.monotonic() - self._last_write < 0.5:
             return
         self.write("downloading", 2, download_text(self.target, received, total), received=received, total=total or 0)
+
+    def unpacking(self, done: int, total: int) -> None:
+        """1.0.27: a note during the unpack (Step 3), at most twice a second."""
+        if done and done < total and time.monotonic() - self._last_write < 0.5:
+            return
+        self.write(
+            "verifying", 3,
+            f"Unpacking Version {self.target} ({done} of {total} files)...",
+            unpacked=done, files=total,
+        )
 
 
 def refresh_wrapper(release: Path, wrapper: Path = WRAPPER_PATH) -> bool:
@@ -1033,11 +1052,17 @@ def apply_update(
         releases.mkdir(parents=True, exist_ok=True)
         final = releases / found["version"]
         if final.exists():
-            raise UpdateError(f"Release {found['version']} is already unpacked")
+            # 1.0.27: a folder left by an install that stopped (power cut)
+            # between unpacking and switching. Through 1.0.26 every retry then
+            # failed with "already unpacked". Never touch the running release.
+            current_dir = (root / "current").resolve() if (root / "current").exists() else None
+            if current_dir is not None and final.resolve() == current_dir:
+                raise UpdateError(f"Release {found['version']} is already unpacked")
+            shutil.rmtree(final)
         staging = releases / f".{found['version']}.partial"
         if staging.exists():
             shutil.rmtree(staging)
-        safe_extract(archive, staging)
+        safe_extract(archive, staging, progress=stages.unpacking)
         if read_version_file(staging) != found["version"]:
             raise UpdateError("VERSION inside the tarball does not match the manifest")
         staging.rename(final)

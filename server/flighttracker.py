@@ -49,7 +49,7 @@ except ImportError:
     from server.backlight import list_nodes, write_nodes
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "FlightTracker/1.0.26 (personal flight display; Maverick Field Gear)"
+USER_AGENT = "FlightTracker/1.0.27 (personal flight display; Maverick Field Gear)"
 TILE_LIMIT = 2_000_000
 FEED_LIMIT = 6_000_000
 
@@ -201,6 +201,7 @@ class App:
         "gpu-crashed": "The browser's drawing process reported a problem.",
         "renderer-log": "The browser logged that a page process ended.",
         "network-crashed": "The browser's network process restarted.",
+        "guard-off": "The browser would not stay open with the crash guard, so it was opened without it.",
     }
     KIOSK_LOG_LIMIT = 40
 
@@ -246,14 +247,17 @@ class App:
             self.kiosk_worker_seen = now
             return
         self.kiosk_seen = now
-        page: dict[str, float] = {}
-        for key in ("frame", "heap", "up", "sprites", "vis"):
+        page: dict[str, Any] = {}
+        for key in ("frame", "heap", "up", "sprites", "vis", "n", "fail", "gap", "skips", "busy"):
             try:
                 value = float((query.get(key) or [""])[0])
             except ValueError:
                 continue
             if math.isfinite(value):
                 page[key] = round(min(max(value, 0.0), 1e7), 1)
+        err = "".join(ch for ch in (query.get("err") or [""])[0] if ch.isprintable())[:60].strip()
+        if err:
+            page["err"] = err
         self.kiosk_page = page
 
     def _event_detail(self, reason: str, detail: str) -> str:
@@ -272,10 +276,28 @@ class App:
                 parts.append(f"page memory {page['heap']:g} MB")
             if page.get("up") is not None:
                 parts.append(f"page had been up {int(page['up'])}s")
+            parts.extend(self._checkin_words())
             avail = read_mem_available_mb()
             if avail is not None:
                 parts.append(f"{avail} MB free")
-        return "; ".join(parts)[:300]
+        return "; ".join(parts)[:420]
+
+    def _checkin_words(self) -> list[str]:
+        """1.0.27: why the check-ins stopped, in the screen log."""
+        words: list[str] = []
+        page = self.kiosk_page
+        age = self.kiosk_age()
+        if age is not None:
+            words.append(f"last check-in {age:g}s before")
+        worker = self.kiosk_worker_age()
+        words.append("worker never checked in" if worker is None else f"worker {worker:g}s before")
+        if page.get("frame") is not None:
+            words.append(f"last frame {page['frame']:g}s before it")
+        if page.get("fail"):
+            words.append(f"{int(page['fail'])} check-ins had failed" + (f" ({page['err']})" if page.get("err") else ""))
+        if page.get("skips"):
+            words.append(f"{int(page['skips'])} slow polls skipped")
+        return words
 
     def record_kiosk_event(self, reason: str, detail: str = "") -> tuple[dict[str, object], int]:
         """Record a browser restart or a screen note from kiosk.sh or the page."""

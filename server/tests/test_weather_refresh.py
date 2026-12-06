@@ -296,8 +296,9 @@ class DisplaySourceTests(unittest.TestCase):
     main = (ROOT / "src/main.ts").read_text(encoding="utf-8")
 
     def test_display_polls_weather_and_metar(self) -> None:
-        self.assertIn("window.setInterval(() => void pollWeather().catch(() => undefined), 60000);", self.main)
-        self.assertIn("window.setInterval(() => void pollMetar().catch(() => undefined), 240000);", self.main)
+        # 1.0.27: through every(), which never starts a poll while the last is out.
+        self.assertIn("every(60000, pollWeather);", self.main)
+        self.assertIn("every(240000, pollMetar);", self.main)
         self.assertIn("dropOldRadarTiles();", self.main)
         # 1.0.7: chip wording moved to src/wxstatus.ts.
         self.assertIn('"WX STALE"', (ROOT / "src/wxstatus.ts").read_text(encoding="utf-8"))

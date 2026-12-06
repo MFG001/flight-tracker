@@ -214,12 +214,13 @@ class KioskScriptTests(KioskHarness):
 
 
 class ServerAndPageTests(unittest.TestCase):
-    def test_version_is_1026_everywhere(self) -> None:
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.0.26")
-        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], "1.0.26")
+    def test_version_is_at_least_1026_everywhere(self) -> None:
+        version = (ROOT / "VERSION").read_text().strip()
+        self.assertGreaterEqual(tuple(int(x) for x in version.split(".")), (1, 0, 26))
+        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], version)
         lock = json.loads((ROOT / "package-lock.json").read_text())
-        self.assertEqual((lock["version"], lock["packages"][""]["version"]), ("1.0.26", "1.0.26"))
-        self.assertIn("FlightTracker/1.0.26 ", (ROOT / "server/flighttracker.py").read_text())
+        self.assertEqual((lock["version"], lock["packages"][""]["version"]), (version, version))
+        self.assertIn(f"FlightTracker/{version} ", (ROOT / "server/flighttracker.py").read_text())
 
     def test_server_knows_the_guard_events(self) -> None:
         sys.path.insert(0, str(ROOT / "server"))

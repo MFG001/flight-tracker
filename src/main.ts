@@ -1010,7 +1010,7 @@ async function pollAircraft(): Promise<void> {
   const ticket = aircraftGate.begin();
   const asked = snapRange(rangeNm);
   lastPolledRange = asked;
-  const response = await fetch(aircraftUrl(asked, captureMode));
+  const response = await fetchOk(aircraftUrl(asked, captureMode), 8000);
   const body = (await response.json()) as AircraftResponse;
   // A slow reply from before a range change, or one overtaken by a newer
   // reply, must not replace the traffic on the glass.
@@ -1141,8 +1141,35 @@ async function pollMetar(): Promise<void> {
   syncChrome();
 }
 
+/**
+ * 1.0.27: bezel buttons and knob are read every 250 ms (1.0.26 and earlier:
+ * every 160 ms, about 18,000 requests in the 49 minutes a radar page lasted
+ * on the Pi), with a time limit, and never while the last read is still out.
+ */
+const CONTROLS_POLL_MS = 250;
+
+/**
+ * 1.0.27: run a poll every `ms`, but never start one while the last is still
+ * out. Through 1.0.26 a slow answer (Wi-Fi status, a busy server) let the
+ * same request pile up every few hundred milliseconds; the browser sends at
+ * most 6 requests to the display server at once, so a pile-up also held back
+ * the page's check-ins and the watchdog took the page for crashed.
+ */
+const inFlight = new Set<() => Promise<unknown>>();
+function every(ms: number, task: () => Promise<unknown>): number {
+  return window.setInterval(() => {
+    if (inFlight.has(task)) {
+      pollSkips += 1;
+      return;
+    }
+    inFlight.add(task);
+    void task().catch(() => undefined).finally(() => inFlight.delete(task));
+  }, ms);
+}
+let pollSkips = 0;
+
 async function pollControls(): Promise<void> {
-  const body = (await fetch("/api/controls").then((response) => response.json())) as {
+  const body = (await fetchOk("/api/controls", 3000).then((response) => response.json())) as {
     events?: { type: string; key?: BezelKey; delta?: number }[];
   };
   for (const event of body.events ?? []) {
@@ -1445,7 +1472,7 @@ async function renderWifi(view: string, info: WifiInfo): Promise<void> {
 }
 
 async function pollWifi(): Promise<void> {
-  const info = (await fetch("/api/wifi").then((response) => response.json())) as WifiInfo;
+  const info = (await fetchOk("/api/wifi", 8000).then((response) => response.json())) as WifiInfo;
   const forced = params.get("wifi");
   if (forced === "hotspot" || forced === "portal" || forced === "connected" || forced === "failed") {
     await renderWifi(forced === "failed" ? "hotspot" : forced, info);
@@ -1508,7 +1535,7 @@ function configKey(value: unknown): string {
 async function pollSharedConfig(): Promise<void> {
   if (saveTimer || saving) return;
   const edits = localEdits;
-  const response = await fetch("/api/config");
+  const response = await fetchOk("/api/config", 8000);
   if (!response.ok) return;
   const next = (await response.json()) as AppConfig;
   // A change made on the glass while this poll was out (or still being
@@ -1657,12 +1684,16 @@ async function popInstall(): Promise<void> {
   }
 }
 
+const INSTALL_WATCH_MS = 12 * 60_000;
+
 function watchInstall(): void {
   window.clearInterval(popPoll);
   popMisses = 0;
   const started = Date.now();
   popPoll = window.setInterval(async () => {
-    if (Date.now() - started > 4 * 60_000) {
+    // 1.0.27: 12 minutes (was 4). The server ends an install that stops
+    // changing for 10 minutes, so this only fires if the server never answers.
+    if (Date.now() - started > INSTALL_WATCH_MS) {
       window.clearInterval(popPoll);
       popFailed({ version: "", error: "The update took too long. Check the Software card at flighttracker.local." } as UpdateView);
       return;
@@ -1787,8 +1818,17 @@ async function loadDisplay(): Promise<boolean> {
  */
 const KIOSK_PING_MS = 3000;
 
+/** 1.0.27: why check-ins stopped, sent with the next one that gets through. */
+const beatStats = { sent: 0, failed: 0, lastError: "", maxGapMs: 0, lastBeatAt: 0 };
+
 function pingUrl(): string {
   const q = new URLSearchParams({ from: "main" });
+  q.set("n", String(beatStats.sent));
+  q.set("fail", String(beatStats.failed));
+  q.set("gap", String(Math.round(beatStats.maxGapMs / 100) / 10));
+  q.set("skips", String(pollSkips));
+  q.set("busy", String(inFlight.size));
+  if (beatStats.lastError) q.set("err", beatStats.lastError.slice(0, 60));
   q.set("frame", String(Math.round((performance.now() - lastFrameAt) / 100) / 10));
   q.set("up", String(Math.round(performance.now() / 1000)));
   const mem = (performance as Performance & { memory?: { usedJSHeapSize?: number } }).memory;
@@ -1838,13 +1878,28 @@ function startKioskHeartbeat(): void {
   if (!kiosk || captureMode) return;
   watchCanvasLoss();
   const beat = () => {
-    void fetch(pingUrl(), { cache: "no-store" }).catch(() => undefined);
+    const now = performance.now();
+    if (beatStats.lastBeatAt) beatStats.maxGapMs = Math.max(beatStats.maxGapMs, now - beatStats.lastBeatAt);
+    beatStats.lastBeatAt = now;
+    beatStats.sent += 1;
+    void fetchOk(pingUrl(), 2500).then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      beatStats.maxGapMs = 0;
+    }).catch((error: unknown) => {
+      beatStats.failed += 1;
+      beatStats.lastError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    });
   };
   beat();
   window.setInterval(beat, KIOSK_PING_MS);
   document.addEventListener("visibilitychange", beat);
   try {
-    const src = "setInterval(function () { fetch('/api/kiosk/ping?from=worker', { cache: 'no-store' }).catch(function () {}); }, 3000);";
+    // 1.0.27: a full address. A worker made from a blob cannot resolve
+    // "/api/...", so through 1.0.26 its check-in failed every time and never
+    // reached the server; the watchdog then took any 15 s pause of the page
+    // itself for a crashed browser.
+    const workerPing = JSON.stringify(new URL("/api/kiosk/ping?from=worker", location.href).href);
+    const src = `setInterval(function () { fetch(${workerPing}, { cache: "no-store" }).catch(function () {}); }, 3000);`;
     new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
   } catch {
     // Workers can be missing; the page's own check-in above still runs.
@@ -1920,12 +1975,12 @@ async function boot(): Promise<void> {
   } else if (!captureMode) {
     void announceInstalled().catch(() => undefined);
     window.setTimeout(() => void pollUpdatePrompt().catch(() => undefined), 20000);
-    window.setInterval(() => void pollUpdatePrompt().catch(() => undefined), 60000);
+    every(60000, pollUpdatePrompt);
   }
-  window.setInterval(() => void refreshUpdateDot().catch(() => undefined), 120000);
-  window.setInterval(() => void pollAircraft().catch(() => undefined), 1000);
-  window.setInterval(() => void pollSharedConfig().catch(() => undefined), 2000);
-  window.setInterval(() => void pollNight().catch(() => undefined), 60000);
+  every(120000, refreshUpdateDot);
+  every(1000, pollAircraft);
+  every(2000, pollSharedConfig);
+  every(60000, pollNight);
   void pollNight();
   void pollNearest();
   screen.addEventListener("pointerdown", (event) => {
@@ -1937,10 +1992,10 @@ async function boot(): Promise<void> {
     detail.hidden = true;
     syncChrome();
   });
-  window.setInterval(() => void pollWeather().catch(() => undefined), 60000);
-  window.setInterval(() => void pollMetar().catch(() => undefined), 240000);
-  window.setInterval(() => void pollControls().catch(() => undefined), 160);
-  window.setInterval(() => void pollWifi().catch(() => undefined), 3000);
+  every(60000, pollWeather);
+  every(240000, pollMetar);
+  every(CONTROLS_POLL_MS, pollControls);
+  every(3000, pollWifi);
   void pollWifi().catch(() => undefined);
   window.setInterval(() => {
     clockEl.textContent = formatClockZulu(new Date(), config.clockFormat);

@@ -198,7 +198,8 @@ class DisplayAndSetupTests(unittest.TestCase):
         self.assertIn('request("screen")', main)
         self.assertIn("new Worker(", main)
         # 1.0.25: the worker's check-in is marked so it cannot hide a stuck page.
-        self.assertIn("fetch('/api/kiosk/ping?from=worker'", main)
+        # 1.0.27: with a full address, which a blob worker can resolve.
+        self.assertIn('new URL("/api/kiosk/ping?from=worker", location.href)', main)
 
     def test_built_bundle_has_the_wake_lock(self) -> None:
         bundles = list((ROOT / "dist/assets").glob("index-*.js"))

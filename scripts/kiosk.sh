@@ -30,6 +30,13 @@
 # Chromium's own pages are pinned dark in its preferences, and a guard
 # replaces a crashed or stuck radar tab in place, without closing the window.
 #
+# 1.0.27 (the radar page restarted every 49 minutes): the page's worker
+# check-in never reached the server (a blob worker cannot resolve "/api/..."),
+# so any 15 s pause in the page's own check-ins was taken for a crash. The
+# worker now uses a full address, polls no longer pile up, the screen log
+# says why check-ins stopped, and if the browser will not stay open under
+# the guard it is opened without it.
+#
 # 1.0.25 (white for about 3 minutes, then the screen came back): when the
 # radar page itself died (a crashed page shows as white in Chromium), the
 # watchdog needed 90 s without a check-in plus three 10 s checks, then a
@@ -415,6 +422,7 @@ on_stop() {
 }
 trap on_stop TERM INT
 
+quick_exits=0
 pause_screen_blanking
 start_backdrop
 record_kiosk_event "kiosk-start"
@@ -466,6 +474,20 @@ while [[ "$stopping" -eq 0 ]]; do
     if [[ "$stopping" -eq 0 ]]; then
       echo "The browser exited (${status}). Opening it again." >&2
       record_kiosk_event "browser-exited" "exit status ${status}"
+      # 1.0.27: if the browser will not stay open under the guard (for
+      # example a Chromium build that refuses the private pipe), open it
+      # without the guard instead of retrying the same thing forever.
+      if [[ "$guard_on" -eq 1 ]] && (( $(date +%s) - launched < 15 )); then
+        quick_exits=$((quick_exits + 1))
+        if (( quick_exits >= 2 )); then
+          guard_on=0
+          [[ -n "${FLIGHT_TRACKER_WATCHDOG_STALE:-}" ]] || watch_stale=15
+          echo "The browser closed at once twice under the guard; opening it without the guard." >&2
+          record_kiosk_event "guard-off" "the browser closed within 15 s twice"
+        fi
+      else
+        quick_exits=0
+      fi
     fi
   fi
   [[ "$stopping" -eq 0 ]] || break

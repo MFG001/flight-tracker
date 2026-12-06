@@ -969,8 +969,9 @@
       let swInfo = {};
       let swPoll = 0;
       let swPollUntil = 0;
+      let swPollSlow = false;
       const SW_POLL_MS = 1500;
-      const SW_POLL_LIMIT_MS = 3 * 60 * 1000;
+      const SW_POLL_LIMIT_MS = 3 * 60 * 1000;  // then every 5 s, until the install ends
       const SW_DONE = new Set(["installed", "current", "rolled-back", "error"]);
       const SW_STAGE_PCT = { starting: 2, checking: 6, downloading: 10, verifying: 78, restarting: 88, complete: 100 };
 
@@ -989,6 +990,10 @@
       function swPercent(info) {
         if (info.stage === "downloading" && info.total > 0) {
           return Math.round(10 + 65 * Math.min(1, info.received / info.total));
+        }
+        // 1.0.27: the unpack reports files done (76% to 86%).
+        if (info.stage === "verifying" && info.files > 0) {
+          return Math.round(76 + 10 * Math.min(1, (info.unpacked || 0) / info.files));
         }
         return SW_STAGE_PCT[info.stage] ?? 4;
       }
@@ -1089,16 +1094,21 @@
 
       function startSoftwarePoll() {
         if (swPoll) return;
+        swPollSlow = false;
         swPollUntil = Date.now() + SW_POLL_LIMIT_MS;
         swPoll = setInterval(pollSoftware, SW_POLL_MS);
       }
 
+      // 1.0.27: never give up while the update is still working. 1.0.26 and
+      // earlier stopped asking after 3 minutes, so a slow download or unpack
+      // on the Pi looked stuck at about 80%. The server itself ends an
+      // install that stops changing for 10 minutes, so asking until then is
+      // always answered. After a long silence, ask every 5 s instead of 1.5 s.
       async function pollSoftware() {
-        if (Date.now() > swPollUntil) {
-          stopSoftwarePoll();
-          swBanner("bad", "No answer from the update after 3 minutes", "Reload this page. If the round screen is dark, restart the Pi; a failed update rolls back on its own.", null);
-          swButtons(false, !!swInfo.available && swNewer(swInfo.latest, swInfo.version));
-          return;
+        if (!swPollSlow && Date.now() > swPollUntil) {
+          swPollSlow = true;
+          clearInterval(swPoll);
+          swPoll = setInterval(pollSoftware, 5000);
         }
         let info;
         try {
@@ -1107,6 +1117,7 @@
           info = await response.json();
         } catch (error) {
           swReconnecting();
+          if (swPollSlow) $("sw-banner-detail").textContent = "Step 4 of 4 · Still reconnecting. Leave the Pi plugged in; this page keeps checking by itself.";
           return;
         }
         showSoftware(info);
