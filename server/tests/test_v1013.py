@@ -188,23 +188,27 @@ class CompassCardinalTests(unittest.TestCase):
 
 
 class SetupResponsiveTests(unittest.TestCase):
-    def test_setup_page_has_mobile_layout_and_keeps_desktop_circles(self) -> None:
+    def test_setup_page_uses_square_cards_except_on_the_round_screen(self) -> None:
         html = (ROOT / "setup/index.html").read_text(encoding="utf-8")
         self.assertIn('name="viewport"', html)
         self.assertIn("width=device-width, initial-scale=1", html)
-        self.assertIn("@media (max-width: 640px)", html)
+        # 1.0.27: square cards on phones, computers, and tablets; the 720 × 720
+        # kiosk screen keeps the circular default.
+        self.assertIn("@media (max-width: 679px), (min-width: 801px), (max-height: 679px), (min-height: 801px)", html)
+        self.assertNotIn("@media (max-width: 640px), (max-width: 900px) and (max-height: 500px)", html)
         self.assertIn("min-height: 44px", html)
         self.assertIn("grid-template-columns: 1fr;", html)
         self.assertIn("overflow-wrap: anywhere", html)
         self.assertIn("#nets .net-name", html)
         self.assertIn("white-space: pre-wrap !important", html)
-        # Desktop rules (before the phone query) stay circular.
-        base = html.split("@media (max-width: 640px)")[0]
+        self.assertIn("border-radius: 24px", html)
+        # Default rules (before the square-card query) stay circular for 720 × 720.
+        base = html.split("@media (max-width: 679px)")[0]
         self.assertIn("border-radius: 50%", base)
         self.assertIn("aspect-ratio: 1", base)
         self.assertIn("width: 68%", base)
 
-    def test_setup_layouts_do_not_overflow_or_overlap_on_phones(self) -> None:
+    def test_setup_layouts_do_not_overflow_or_overlap(self) -> None:
         chrome = os.environ.get("CHROME") or shutil.which("google-chrome") or shutil.which("google-chrome-stable")
         script = ROOT / "scripts" / "check-setup-responsive.mjs"
         if not chrome or not shutil.which("node") or not script.is_file():

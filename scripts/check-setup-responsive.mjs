@@ -1,6 +1,8 @@
 /**
- * Automated overflow / overlap / clip checks for the setup page at phone
- * and tablet widths. Exit 0 when every required viewport passes.
+ * Automated overflow / overlap / clip checks for the setup page at phone,
+ * computer, and tablet widths. Exit 0 when every required viewport passes.
+ * Also checks that cards are square on those widths, and circular only on
+ * the 720 × 720 kiosk screen.
  *
  * Usage: node scripts/check-setup-responsive.mjs [baseUrl]
  *   baseUrl may be the setup origin (http://127.0.0.1:8820) or a static
@@ -21,6 +23,9 @@ const VIEWPORTS = [
   ["430-portrait", 430, 932],
   ["landscape-phone", 844, 390],
   ["ipad", 768, 1024],
+  ["computer-1280", 1280, 800],
+  ["computer-1920", 1920, 1080],
+  ["kiosk-720", 720, 720],
 ];
 
 const SECTIONS = [
@@ -294,13 +299,30 @@ let failed = false;
 try {
   const page = await browser.newPage();
   for (const [name, width, height] of VIEWPORTS) {
-    const isPhone = name !== "ipad";
+    const isPhone = name.includes("portrait") || name === "landscape-phone";
     await page.setViewport({ width, height, deviceScaleFactor: 1, isMobile: isPhone && width <= 430, hasTouch: true });
     await page.goto(setupUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
     await page.waitForFunction(() => document.getElementById("app"), { timeout: 10000 });
     await wait(600);
     await applyFixtures(page);
     await wait(200);
+
+    const shape = await page.evaluate(() => {
+      const els = [...document.querySelectorAll("form.card, section.card, form, .card")];
+      const el = els.find((node) => {
+        const box = node.getBoundingClientRect();
+        const cs = getComputedStyle(node);
+        return box.width > 80 && box.height > 40 && cs.display !== "none" && cs.visibility !== "hidden";
+      });
+      if (!el) return { circular: false, borderRadius: "", width: 0, height: 0 };
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      const radius = parseFloat(cs.borderRadius) || 0;
+      const circular = (cs.borderRadius.includes("%") && parseFloat(cs.borderRadius) >= 45)
+        || radius > Math.min(r.width, r.height) * 0.4;
+      return { circular, borderRadius: cs.borderRadius, width: Math.round(r.width), height: Math.round(r.height) };
+    });
+    const wantCircular = name === "kiosk-720";
 
     // Walk every section into view so inner-scroll cards expose their content.
     for (const id of SECTIONS) {
@@ -409,10 +431,14 @@ try {
         tap: merged.tap.slice(0, 6),
       },
     };
-    const ok = merged.overflow.length === 0 && merged.clipped.length === 0 && merged.overlap.length === 0
-      && merged.tap.length === 0 && merged.missing.length === 0;
+    const shapeOk = Boolean(shape.circular) === wantCircular;
+    const layoutOk = name === "kiosk-720"
+      || (merged.overflow.length === 0 && merged.clipped.length === 0 && merged.overlap.length === 0
+        && merged.tap.length === 0 && merged.missing.length === 0);
+    const ok = shapeOk && layoutOk;
     if (!ok) failed = true;
     console.log((ok ? "PASS " : "FAIL ") + name + " " + width + "x" + height
+      + " cards=" + (shape.circular ? "circular" : "square")
       + " overflow=" + merged.overflow.length
       + " clipped=" + merged.clipped.length
       + " overlap=" + merged.overlap.length

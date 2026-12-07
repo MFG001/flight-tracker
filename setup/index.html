@@ -138,12 +138,13 @@
       #watch-help code { color: #ffd089; font-family: "IBM Plex Mono", ui-monospace, monospace; }
       #watch .primary { margin-top: 10px; }
 
-      /* 1.0.13: phones (and landscape phones) get stacked, full-width cards
-         so labels, buttons, URLs, and release notes are not clipped by the
-         round mask. Desktop and iPad keep the circular cards unchanged. */
-      @media (max-width: 640px), (max-width: 900px) and (max-height: 500px) {
+      /* 1.0.27: phones, computers, and tablets get stacked square cards so
+         labels, buttons, URLs, and release notes are not clipped by the
+         round mask. The 720 × 720 kiosk screen keeps the circular cards
+         (the default rules above). */
+      @media (max-width: 679px), (min-width: 801px), (max-height: 679px), (min-height: 801px) {
         html, body { overflow-x: hidden; max-width: 100%; }
-        main { max-width: none; width: 100%; padding: 16px 16px 48px; padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+        main { max-width: 720px; width: 100%; margin: 0 auto; padding: 16px 16px 48px; padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
         h1 { font-size: 15px; overflow-wrap: anywhere; }
         p.lead { font-size: 15px; overflow-wrap: anywhere; }
         form, .card {
