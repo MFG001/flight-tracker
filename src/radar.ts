@@ -23,8 +23,9 @@ export interface TfrShape {
   label: string;
   alt: string;
   rings: number[][][];
-  /** Outline, fill and label color for this TFR's kind (from the Pi). */
-  color?: string;
+  /** Effective start and end, UTC epoch seconds (from the FAA detail). Null when not given. */
+  start?: number | null;
+  end?: number | null;
 }
 
 export interface RadarScene {
@@ -65,27 +66,26 @@ interface LabelHit {
 
 const SCOPE = "#04140e";
 
-// TFR colors: violet-pink, readable on the dark, light, satellite and scope maps, and
-// different from the white, red, green and amber used for aircraft and home.
-const TFR_LINE = "#FF0080";
-const TFR_FILL = "rgba(255, 0, 128, 0.12)";
+// TFR colors, the same as SkyVector: red (the CSS color "red") when the TFR is
+// active now, orange-red #FF6000 when it starts later. No start time: active.
+const TFR_LINE = "#FF0000";
+const TFR_FILL = "rgba(255, 0, 0, 0.12)";
 const TFR_TAG = "rgba(4, 8, 16, 0.86)";
+const TFR_LATER = "#FF6000";
+const TFR_LATER_FILL = "rgba(255, 96, 0, 0.12)";
 
-/** This TFR's color (#RRGGBB from the Pi), or the red-magenta default. */
-function tfrColor(tfr: TfrShape): string {
-  return tfr.color && /^#[0-9a-fA-F]{6}$/.test(tfr.color) ? tfr.color : TFR_LINE;
+/** True when the TFR has not started yet at `nowSec` (UTC epoch seconds). */
+export function tfrUpcoming(tfr: TfrShape, nowSec: number): boolean {
+  return typeof tfr.start === "number" && nowSec < tfr.start;
 }
 
-/** Same color as a fill tint, with the same alpha as before (0.12). */
-function tfrFill(color: string): string {
-  if (color === TFR_LINE) return TFR_FILL;
-  const r = parseInt(color.slice(1, 3), 16);
-  const g = parseInt(color.slice(3, 5), 16);
-  const b = parseInt(color.slice(5, 7), 16);
-  return `rgba(${r}, ${g}, ${b}, 0.12)`;
+function tfrColor(tfr: TfrShape, nowSec: number): string {
+  return tfrUpcoming(tfr, nowSec) ? TFR_LATER : TFR_LINE;
 }
 
-
+function tfrFill(tfr: TfrShape, nowSec: number): string {
+  return tfrUpcoming(tfr, nowSec) ? TFR_LATER_FILL : TFR_FILL;
+}
 
 export interface PlateStats {
   mapDrawn: number;
@@ -224,7 +224,7 @@ export class RadarView {
       w, h, this.dpr, scene.style, zoom.z, zoom.pxPerWorldPx.toFixed(5), scene.mapUpDeg.toFixed(2),
       scene.centerLat.toFixed(4), scene.centerLon.toFixed(4),
       scene.weather.enabled ? scene.weather.frameId : "",
-      scene.weather.opacity, scene.labels, scene.tfrs && scene.tfrs.length ? scene.tfrs.map((t) => `${t.id}:${t.rings.length}`).join(",") : "",
+      scene.weather.opacity, scene.labels, scene.tfrs && scene.tfrs.length ? scene.tfrs.map((t) => `${t.id}:${tfrUpcoming(t, Date.now() / 1000) ? "later" : "now"}:${t.rings.length}`).join(",") : "",
     ].join("|");
     const plate = this.ensurePlate(plateKey, ctx, scene, tiles, scope, zoom.z, zoom.pxPerWorldPx, cx, cy, radius, ringR);
     ctx.save();
@@ -376,7 +376,7 @@ export class RadarView {
       return this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
     };
     for (const tfr of list) {
-      const color = tfrColor(tfr);
+      const color = tfrColor(tfr, Date.now() / 1000);
       paint.beginPath();
       const points: { x: number; y: number }[] = [];
       for (const ring of tfr.rings) {
@@ -390,7 +390,7 @@ export class RadarView {
       }
       if (points.length === 0) continue;
       if (!labels) {
-        paint.fillStyle = tfrFill(color);
+        paint.fillStyle = tfrFill(tfr, Date.now() / 1000);
         paint.fill();
         paint.setLineDash([10, 6]);
         paint.lineWidth = 2.5;
