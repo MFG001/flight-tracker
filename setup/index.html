@@ -486,6 +486,14 @@
           <button id="wx-save" class="primary" type="button">SAVE WEATHER</button>
           <p id="wx-status" class="note"></p>
         </div></section>
+        <section id="tfr" class="card"><div class="round-scroll">
+          <h2>TFR</h2>
+          <div class="center-group">
+          <label class="check"><input id="tfr-on" type="checkbox" checked /> Show TFRs (temporary flight restrictions) on the map</label>
+          </div>
+          <button id="tfr-save" class="primary" type="button">SAVE TFR</button>
+          <p id="tfr-status" class="note"></p>
+        </div></section>
         <section id="watch" class="card"><div class="round-scroll">
           <h2>WATCH</h2>
           <label class="check"><input id="watch-on" type="checkbox" /> Show only watched aircraft</label>
@@ -750,6 +758,7 @@
         $("clock-format").value = cfg.clockFormat || "24h";
         $("minimal-text").checked = cfg.minimalText !== false;
         $("wx-on").checked = !!(cfg.weather && cfg.weather.enabled);
+        $("tfr-on").checked = !cfg.tfr || cfg.tfr.enabled !== false;
         $("wifi-country").value = (cfg.wifi && cfg.wifi.country) || "US";
         for (const sw of document.querySelectorAll(".swatch")) sw.setAttribute("aria-pressed", String(sw.dataset.bg === cfg.background));
         $("units").value = cfg.units;
@@ -1637,6 +1646,11 @@
         return "Night dimming is off.";
       }, $("night-status")));
       $("wx-on").addEventListener("change", () => pending("wx-status"));
+      $("tfr-on").addEventListener("change", () => pending("tfr-status"));
+      $("tfr-save").addEventListener("click", () => withSave($("tfr-save"), async () => {
+        await saveSlice({ tfr: { enabled: $("tfr-on").checked } });
+        return $("tfr-on").checked ? "TFRs on." : "TFRs off.";
+      }, $("tfr-status")));
       for (const sw of document.querySelectorAll(".swatch")) {
         sw.addEventListener("click", () => quickSave($("bg-status"), async () => {
           for (const other of document.querySelectorAll(".swatch")) other.setAttribute("aria-pressed", String(other === sw));

@@ -45,6 +45,8 @@ export interface AppConfig {
   watch: { enabled: boolean; tails: string[] };
   alerts: { watch: boolean; military: boolean; emergency: boolean; chime: boolean };
   trails: { enabled: boolean; minutes: number };
+  /** Draw active FAA TFRs on the map. */
+  tfr?: { enabled: boolean };
   night: { mode: "off" | "sun" | "schedule"; fromHour: number; toHour: number; from?: string; to?: string; brightness: number; loc?: "zip" | "ll"; zip?: string; lat?: number | null; lon?: number | null };
   display?: { rotation: number; output: string; touchDevice: string; touchMatrix: boolean };
   wifi?: { country: string };

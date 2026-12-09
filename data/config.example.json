@@ -49,6 +49,9 @@
     "enabled": false,
     "minutes": 5
   },
+  "tfr": {
+    "enabled": true
+  },
   "night": {
     "mode": "off",
     "fromHour": 22,

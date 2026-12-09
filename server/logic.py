@@ -73,6 +73,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "sweep": {"enabled": False, "periodSec": 8},
     "watch": {"enabled": False, "tails": []},
     "alerts": {"watch": False, "military": False, "emergency": False, "chime": False},
+    # Active FAA Temporary Flight Restrictions drawn on the map (on by default).
+    "tfr": {"enabled": True},
     "trails": {"enabled": False, "minutes": 5},
     "night": {"mode": "off", "fromHour": 22, "toHour": 6, "from": "2200", "to": "0600", "brightness": 25, "loc": "zip", "zip": "", "lat": None, "lon": None},
     "icons": "maverick",
@@ -604,6 +606,12 @@ def sanitize_config(payload: Any) -> tuple[dict[str, Any], list[str]]:
             errors.append("Sweep speed must be a number of seconds.")
         else:
             cfg["sweep"]["periodSec"] = _clamp(period, SWEEP_MIN_SEC, SWEEP_MAX_SEC)
+
+    tfr = payload.get("tfr", {})
+    if not isinstance(tfr, dict):
+        errors.append("TFR settings must be an object.")
+    else:
+        cfg["tfr"]["enabled"] = bool(tfr.get("enabled", True))
 
     gpio = payload.get("gpio", {})
     if not isinstance(gpio, dict):

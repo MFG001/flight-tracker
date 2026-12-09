@@ -31,6 +31,7 @@ from typing import Any
 from adsbfi import AdsbFiFeed, query_radius_nm, radius_url
 from airports import search_airports
 from gpio_input import GpioService
+from tfr import TfrCache
 from wifi_net import connect_wifi, forget_wifi, load_hotspot, prefer_wifi, saved_wifi, set_country, set_wifi_password, start_setup_hotspot, wifi_scan, wifi_status
 from logic import (
     backlight_value,
@@ -49,7 +50,7 @@ except ImportError:
     from server.backlight import list_nodes, write_nodes
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "FlightTracker/1.0.28 (personal flight display; Maverick Field Gear)"
+USER_AGENT = "FlightTracker/1.0.29 (personal flight display; Maverick Field Gear)"
 TILE_LIMIT = 2_000_000
 FEED_LIMIT = 6_000_000
 
@@ -165,6 +166,7 @@ class App:
         self.normalize_update_status()
         self.gpio = GpioService()
         self.weather_cache: dict[str, Any] = {"at": 0.0, "body": None}
+        self.tfr = TfrCache()
         self.metar_cache: dict[str, Any] = {"at": 0.0, "key": None, "body": None}
         self.remote_cache: dict[str, Any] = {"at": 0.0, "raw": None, "error": None}
         self.adsbfi = AdsbFiFeed(USER_AGENT)
@@ -1082,6 +1084,27 @@ class App:
             self.receiver_cache["detail"] = "No data"
         return self.receiver_cache
 
+    def tfr_view(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Active TFRs near the view. Never raises: failure reads as unavailable."""
+        cfg = self.snapshot()
+        if not cfg.get("tfr", {}).get("enabled", True):
+            return {"enabled": False, "ok": True, "available": False, "error": "", "tfrs": []}
+        try:
+            lat = float(query.get("lat", [cfg["home"]["lat"]])[0])
+            lon = float(query.get("lon", [cfg["home"]["lon"]])[0])
+            rng = float(query.get("range", [cfg["rangeNm"]])[0])
+        except (TypeError, ValueError):
+            lat, lon, rng = cfg["home"]["lat"], cfg["home"]["lon"], cfg["rangeNm"]
+        lat = max(-90.0, min(90.0, lat))
+        lon = max(-180.0, min(180.0, lon))
+        rng = max(1.0, min(300.0, rng))
+        try:
+            body = self.tfr.view(lat, lon, rng)
+        except Exception:  # never let a TFR problem touch the map
+            body = {"ok": False, "available": False, "updated": None, "error": "TFR data unavailable", "tfrs": []}
+        body["enabled"] = True
+        return body
+
     def weather_index(self) -> dict[str, Any]:
         # Ages use the monotonic clock: a wall-clock step (NTP correcting a Pi
         # that booted with an old time) must not pin the cache for hours.
@@ -1502,6 +1525,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/weather":
                 self._json(app.weather_index())
+                return
+            if path == "/api/tfr":
+                self._json(app.tfr_view(query))
                 return
             if path == "/api/metar":
                 cfg = app.snapshot()

@@ -16,6 +16,15 @@ export interface RadarWeather {
   maxZoom: number;
 }
 
+/** One active FAA TFR near the view: outlines as [lat, lon] rings, with a short label. */
+export interface TfrShape {
+  id: string;
+  type: string;
+  label: string;
+  alt: string;
+  rings: number[][][];
+}
+
 export interface RadarScene {
   style: BackgroundId;
   rangeNm: number;
@@ -41,6 +50,8 @@ export interface RadarScene {
   watchOn: boolean;
   /** Traffic just outside the ring: edge ticks only, never icons or a wake. */
   beyond?: Aircraft[];
+  /** Active TFRs near the view. Drawn under the rings and aircraft. */
+  tfrs?: TfrShape[];
 }
 
 export type TileGetter = (req: TileRequest) => HTMLImageElement | null;
@@ -51,6 +62,14 @@ interface LabelHit {
 }
 
 const SCOPE = "#04140e";
+
+// TFR colors: violet-pink, readable on the dark, light, satellite and scope maps, and
+// different from the white, red, green and amber used for aircraft and home.
+const TFR_LINE = "#E070FF";
+const TFR_FILL = "rgba(224, 112, 255, 0.12)";
+const TFR_TAG = "rgba(4, 8, 16, 0.86)";
+const TFR_TEXT = "#F6D4FF";
+
 
 export interface PlateStats {
   mapDrawn: number;
@@ -189,7 +208,7 @@ export class RadarView {
       w, h, this.dpr, scene.style, zoom.z, zoom.pxPerWorldPx.toFixed(5), scene.mapUpDeg.toFixed(2),
       scene.centerLat.toFixed(4), scene.centerLon.toFixed(4),
       scene.weather.enabled ? scene.weather.frameId : "",
-      scene.weather.opacity, scene.labels,
+      scene.weather.opacity, scene.labels, scene.tfrs && scene.tfrs.length ? scene.tfrs.map((t) => `${t.id}:${t.rings.length}`).join(",") : "",
     ].join("|");
     const plate = this.ensurePlate(plateKey, ctx, scene, tiles, scope, zoom.z, zoom.pxPerWorldPx, cx, cy, radius, ringR);
     ctx.save();
@@ -210,6 +229,8 @@ export class RadarView {
 
     this.drawRingsAndCompass(ctx, cx, cy, ringR, scene, scope);
     this.drawHome(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy);
+    // TFR labels go under the aircraft labels, at a spot that avoids last frame's aircraft labels.
+    this.drawTfrs(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy, true);
     this.labelHits = [];
     this.drawSelectionLine(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy);
     this.drawLabelsAndHits(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy, ringR, now);
@@ -296,6 +317,7 @@ export class RadarView {
       paint.restore();
     }
     paint.restore();
+    this.drawTfrs(paint, scene, z, pxPerWorld, cx, cy, false);
     this.plate = plate;
     this.plateKey = this.plateIncomplete ? "" : key;
     // 1.0.7: how much of the ring has radar echoes, so the screen can say
@@ -306,6 +328,134 @@ export class RadarView {
       : null;
     this.plateStats = { mapDrawn, weatherDrawn, weatherEchoes: echoes };
     return plate;
+  }
+
+  /**
+   * Active TFRs: a dashed outline with a light fill and one small label each.
+   * Outlines go into the cached picture (under the rings and aircraft). Labels
+   * are drawn each frame under the aircraft labels, at a spot that avoids the
+   * aircraft labels from the frame before. The picture is clipped to the round
+   * screen, and every label is kept wholly inside that circle, clear of the
+   * range readout at the top and the status, clock and METAR at the bottom.
+   */
+  private drawTfrs(paint: CanvasRenderingContext2D, scene: RadarScene, z: number, pxPerWorld: number, cx: number, cy: number, labels: boolean): void {
+    const list = scene.tfrs;
+    if (!list || list.length === 0) return;
+    paint.save();
+    paint.lineJoin = "round";
+    const radius = Math.min(this.w, this.h) / 2;
+    const hud = [this.elementBox(["rangectl"], 3), this.elementBox(["chips"], 3), this.elementBox(["status", "clock", "metar", "attrib"], 3)];
+    const placed: Box[] = [];
+    const edge = 6;
+    const fits = (lx: number, ly: number, bw: number, bh: number): boolean => {
+      // All four corners of the label must be inside the circle.
+      for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        if (Math.hypot(lx + (sx * bw) / 2 - cx, ly + (sy * bh) / 2 - cy) > radius - edge) return false;
+      }
+      const box = { x: lx - bw / 2, y: ly - bh / 2, w: bw, h: bh };
+      return !hud.some((other) => boxesOverlap(box, other)) && !placed.some((other) => boxesOverlap(box, other));
+    };
+    const toPx = (pt: number[]): { x: number; y: number } => {
+      const { dx, dy } = this.worldDelta(pt[0], pt[1], scene.centerLat, scene.centerLon, z, pxPerWorld);
+      return this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
+    };
+    for (const tfr of list) {
+      paint.beginPath();
+      const points: { x: number; y: number }[] = [];
+      for (const ring of tfr.rings) {
+        ring.forEach((pt, index) => {
+          const spot = toPx(pt);
+          if (index === 0) paint.moveTo(spot.x, spot.y);
+          else paint.lineTo(spot.x, spot.y);
+          points.push(spot);
+        });
+        paint.closePath();
+      }
+      if (points.length === 0) continue;
+      if (!labels) {
+        paint.fillStyle = TFR_FILL;
+        paint.fill();
+        paint.setLineDash([10, 6]);
+        paint.lineWidth = 2.5;
+        paint.strokeStyle = TFR_LINE;
+        paint.stroke();
+        paint.setLineDash([]);
+        continue;
+      }
+
+      const text = tfr.alt ? `${tfr.label} · ${tfr.alt}` : tfr.label;
+      paint.font = `600 16px "IBM Plex Sans", sans-serif`;
+      paint.textAlign = "center";
+      paint.textBaseline = "middle";
+      const boxW = paint.measureText(text).width + 16;
+      const boxH = 24;
+      // Candidates, best first: just inside the top of the outline, then the
+      // other outline points from the top, then a grid over the part of the
+      // shape on the screen, then a short way outside the outline in each
+      // direction. The one that covers the least aircraft-label area wins
+      // (ties keep this order), so a TFR label does not sit on the aircraft.
+      const candidates: { x: number; y: number }[] = [];
+      const onScreen = points
+        .filter((p) => Math.hypot(p.x - cx, p.y - cy) < radius - edge)
+        .sort((a, b) => a.y - b.y);
+      for (const p of onScreen) candidates.push({ x: p.x, y: p.y + boxH / 2 + 5 });
+      // Keep the search small on a busy picture.
+      if (onScreen.length > 24) candidates.splice(24, onScreen.length - 24);
+      const xs = points.map((p) => p.x);
+      const ys = points.map((p) => p.y);
+      const gx0 = Math.max(Math.min(...xs), cx - radius);
+      const gx1 = Math.min(Math.max(...xs), cx + radius);
+      const gy0 = Math.max(Math.min(...ys), cy - radius);
+      const gy1 = Math.min(Math.max(...ys), cy + radius);
+      for (let gy = gy0; gy <= gy1; gy += 18) {
+        for (let gx = gx0; gx <= gx1; gx += 18) {
+          if (paint.isPointInPath(gx * this.dpr, gy * this.dpr)) candidates.push({ x: gx, y: gy });
+        }
+      }
+      const mx = (gx0 + gx1) / 2;
+      const my = (gy0 + gy1) / 2;
+      const halfW = (gx1 - gx0) / 2;
+      const halfH = (gy1 - gy0) / 2;
+      for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1], [-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
+        candidates.push({ x: mx + dx * (halfW + boxW / 2 + 6), y: my + dy * (halfH + boxH / 2 + 6) });
+      }
+      const covered = (x: number, y: number): number => {
+        const box = { x: x - boxW / 2, y: y - boxH / 2, w: boxW, h: boxH };
+        let area = 0;
+        for (const hit of this.labelHits) {
+          const o = hit.box;
+          const w = Math.min(box.x + box.w, o.x + o.w) - Math.max(box.x, o.x);
+          const h = Math.min(box.y + box.h, o.y + o.h) - Math.max(box.y, o.y);
+          if (w > 0 && h > 0) area += w * h;
+        }
+        return area;
+      };
+      let chosen: { x: number; y: number } | undefined;
+      let chosenCover = Infinity;
+      for (const c of candidates) {
+        if (!fits(c.x, c.y, boxW, boxH)) continue;
+        const cover = covered(c.x, c.y);
+        if (cover < chosenCover) {
+          chosen = c;
+          chosenCover = cover;
+        }
+        if (cover === 0) break;
+      }
+      if (!chosen) continue;  // no room for the label on the round screen; the outline is still drawn
+      const lx = chosen.x;
+      const ly = chosen.y;
+      placed.push({ x: lx - boxW / 2, y: ly - boxH / 2, w: boxW, h: boxH });
+      paint.beginPath();
+      roundRect(paint, lx - boxW / 2, ly - boxH / 2, boxW, boxH, 12);
+      paint.fillStyle = TFR_TAG;
+      paint.fill();
+      paint.lineWidth = 1.5;
+      paint.strokeStyle = TFR_LINE;
+      paint.stroke();
+      paint.fillStyle = TFR_TEXT;
+      paint.fillText(text, lx, ly + 1);
+    }
+    paint.restore();
   }
 
   /** Fraction (0..1) of the area inside the outer ring that shows radar echoes. */

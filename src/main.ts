@@ -4,7 +4,7 @@ import "@fontsource/ibm-plex-sans/600.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "./style.css";
 
-import { RadarView, drawOrder } from "./radar";
+import { RadarView, drawOrder, type TfrShape } from "./radar";
 import { AlertTracker } from "./alerts";
 import { scopeAircraft } from "./scope";
 import { PollGate, aircraftUrl } from "./aircraftpoll";
@@ -164,6 +164,11 @@ let stale = false;
 let feedError: string | null = null;
 let basemaps: Record<string, BasemapInfo> = {};
 let weather: WeatherIndex | null = null;
+// Active FAA TFRs near the view. "unavailable" shows the TFR chip.
+let tfrShapes: TfrShape[] = [];
+let tfrState: "off" | "pending" | "ok" | "unavailable" = "pending";
+let tfrKeyFetched = "";
+let tfrFetchedAt = 0;
 let wxFrame = 0;
 let metar: MetarReport | null = null;
 let booted = false;
@@ -375,6 +380,8 @@ function syncChrome(): void {
   applyTextMode(shown);
   const wxChip = document.querySelector<HTMLElement>("#chip-wx");
   showWxChip(wxChip);
+  const tfrChip = document.querySelector<HTMLElement>("#chip-tfr");
+  if (tfrChip) tfrChip.hidden = !(booted && tfrState === "unavailable" && config.tfr?.enabled !== false);
   const info = basemaps[background];
   const esri = background === "dark" || background === "light" || background === "satellite";
   const credit = esri ? (info?.attribution || "").trim() : "";
@@ -955,6 +962,7 @@ function frame(now: number): void {
       sweep: params.get("sweep") === "1" || sweepOn,
       sweepPeriodMs: sweepPeriod * 1000,
       rings: resolveRings(ringsPref, rangeNm),
+      tfrs: config.tfr?.enabled !== false ? tfrShapes : undefined,
       trails: trailPoints(now),
       iconSet: activeIconSet(),
       watchOn: Boolean(config.watch?.enabled),
@@ -1033,6 +1041,36 @@ async function pollAircraft(): Promise<void> {
   if (!detail.hidden) renderDetail();
   syncChrome();
   maybeReady();
+}
+
+/** Active TFRs near the view. The Pi caches the FAA data, so asking every few seconds is cheap. */
+async function pollTfr(): Promise<void> {
+  if (config.tfr?.enabled === false) {
+    tfrState = "off";
+    if (tfrShapes.length) tfrShapes = [];
+    tfrKeyFetched = "off";
+    return;
+  }
+  const key = `${config.home.lat.toFixed(3)},${config.home.lon.toFixed(3)},${rangeNm}`;
+  const age = performance.now() - tfrFetchedAt;
+  const wait = tfrState === "ok" ? 30000 : 10000;
+  if (key === tfrKeyFetched && age < wait) return;
+  tfrKeyFetched = key;
+  tfrFetchedAt = performance.now();
+  try {
+    const url = `/api/tfr?lat=${config.home.lat}&lon=${config.home.lon}&range=${rangeNm}`;
+    const body = (await fetch(url, { cache: "no-store" }).then((response) => {
+      if (!response.ok) throw new Error(String(response.status));
+      return response.json();
+    })) as { enabled?: boolean; ok?: boolean; available?: boolean; pending?: boolean; tfrs?: TfrShape[] };
+    tfrShapes = Array.isArray(body.tfrs) ? body.tfrs : [];
+    tfrState = body.enabled === false ? "off" : body.pending ? "pending" : body.ok ? "ok" : body.available ? "ok" : "unavailable";
+    // Out-of-date but still drawn counts as shown; nothing at all counts as unavailable.
+    if (body.ok === false && body.available) tfrState = "ok";
+  } catch {
+    // The display link is down: keep what is drawn, say the data is unavailable.
+    tfrState = "unavailable";
+  }
 }
 
 async function pollWeather(): Promise<void> {
@@ -2012,6 +2050,7 @@ async function boot(): Promise<void> {
     syncChrome();
   });
   every(60000, pollWeather);
+  every(5000, pollTfr);
   every(240000, pollMetar);
   every(CONTROLS_POLL_MS, pollControls);
   every(3000, pollWifi);
