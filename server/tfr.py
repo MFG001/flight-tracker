@@ -168,7 +168,39 @@ def parse_detail(text: str) -> dict[str, Any]:
     alt = ""
     if upper is not None:
         alt = f"{_alt_text(lower if lower is not None else 0, False)}-{_alt_text(upper, True)}"
-    return {"lowerFt": lower, "upperFt": upper, "alt": alt, "start": start, "end": end}
+    rule = ""
+    for code in root.iter("codeType"):
+        text = (code.text or "").strip()
+        if re.match(r"^(91\.\d{3}|99\.\d)", text):
+            rule = text
+            break
+    return {"lowerFt": lower, "upperFt": upper, "alt": alt, "start": start, "end": end, "rule": rule}
+
+
+# TFR colors by kind. SkyVector draws every TFR the same way (red when active,
+# orange when it starts later), so these are the fallback colors chosen for us:
+# security/VIP red-magenta, hazard/fire orange, space cyan, airshow/sports yellow,
+# anything else light gray.
+TFR_SECURITY = "#FF0080"
+TFR_HAZARD = "#FF8C00"
+TFR_SPACE = "#00D8FF"
+TFR_AIRSHOW = "#FFD400"
+TFR_OTHER = "#C0C0C0"
+
+
+def tfr_color(kind: str, rule: str = "") -> str:
+    """Color for one TFR from its FAA type text and 14 CFR section (e.g. "91.137(a)(1)")."""
+    kind = (kind or "").strip().upper()
+    rule = (rule or "").strip()
+    if kind in ("VIP", "SECURITY") or rule.startswith("91.141") or rule.startswith("99.7"):
+        return TFR_SECURITY
+    if kind.startswith("HAZARD") or rule.startswith("91.137"):
+        return TFR_HAZARD
+    if kind.startswith("SPACE") or rule.startswith("91.143"):
+        return TFR_SPACE
+    if "AIRSHOW" in kind or "AIR SHOW" in kind or "SPORT" in kind or "STADIUM" in kind or rule.startswith("91.145"):
+        return TFR_AIRSHOW
+    return TFR_OTHER
 
 
 def is_active(detail: dict[str, Any] | None, now: float) -> bool:
@@ -332,6 +364,7 @@ class TfrCache:
                 shapes.append({
                     "id": t["id"],
                     "type": t["type"],
+                    "color": tfr_color(t["type"], (detail or {}).get("rule", "")),
                     "label": f"{t['type']} {t['id']}",
                     "alt": alt,
                     "rings": [[[round(p[0], 4), round(p[1], 4)] for p in thin(r)] for r in t["rings"]],

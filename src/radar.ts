@@ -23,6 +23,8 @@ export interface TfrShape {
   label: string;
   alt: string;
   rings: number[][][];
+  /** Outline, fill and label color for this TFR's kind (from the Pi). */
+  color?: string;
 }
 
 export interface RadarScene {
@@ -68,7 +70,21 @@ const SCOPE = "#04140e";
 const TFR_LINE = "#FF0080";
 const TFR_FILL = "rgba(255, 0, 128, 0.12)";
 const TFR_TAG = "rgba(4, 8, 16, 0.86)";
-const TFR_TEXT = "#FF0080";
+
+/** This TFR's color (#RRGGBB from the Pi), or the red-magenta default. */
+function tfrColor(tfr: TfrShape): string {
+  return tfr.color && /^#[0-9a-fA-F]{6}$/.test(tfr.color) ? tfr.color : TFR_LINE;
+}
+
+/** Same color as a fill tint, with the same alpha as before (0.12). */
+function tfrFill(color: string): string {
+  if (color === TFR_LINE) return TFR_FILL;
+  const r = parseInt(color.slice(1, 3), 16);
+  const g = parseInt(color.slice(3, 5), 16);
+  const b = parseInt(color.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, 0.12)`;
+}
+
 
 
 export interface PlateStats {
@@ -360,6 +376,7 @@ export class RadarView {
       return this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
     };
     for (const tfr of list) {
+      const color = tfrColor(tfr);
       paint.beginPath();
       const points: { x: number; y: number }[] = [];
       for (const ring of tfr.rings) {
@@ -373,11 +390,11 @@ export class RadarView {
       }
       if (points.length === 0) continue;
       if (!labels) {
-        paint.fillStyle = TFR_FILL;
+        paint.fillStyle = tfrFill(color);
         paint.fill();
         paint.setLineDash([10, 6]);
         paint.lineWidth = 2.5;
-        paint.strokeStyle = TFR_LINE;
+        paint.strokeStyle = color;
         paint.stroke();
         paint.setLineDash([]);
         continue;
@@ -450,9 +467,9 @@ export class RadarView {
       paint.fillStyle = TFR_TAG;
       paint.fill();
       paint.lineWidth = 1.5;
-      paint.strokeStyle = TFR_LINE;
+      paint.strokeStyle = color;
       paint.stroke();
-      paint.fillStyle = TFR_TEXT;
+      paint.fillStyle = color;
       paint.fillText(text, lx, ly + 1);
     }
     paint.restore();
