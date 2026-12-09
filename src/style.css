@@ -585,7 +585,7 @@ body[data-feed="remote"] .local-only { display: none; }
 #chip-wx[data-tone="bad"], #chip-wx:not([data-tone]) { color: #ffd0c8; border-color: rgba(255, 93, 74, 0.7); }
 #chip-wx[data-tone="warn"] { color: #ffd089; border-color: rgba(232, 162, 58, 0.7); }
 #chip-wx[data-tone="ok"] { color: #9fd8ff; border-color: rgba(120, 190, 240, 0.55); }
-#chip-tfr { color: #FF00FF; border-color: rgba(255, 0, 255, 0.7); }
+#chip-tfr { color: #FF0080; border-color: rgba(255, 0, 128, 0.7); }
 /* A healthy radar chip fades with the other chips while tracking; problems stay. */
 #hud.minimal #chip-wx[data-tone="ok"] { opacity: 0; }
 
