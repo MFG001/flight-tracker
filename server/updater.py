@@ -633,18 +633,56 @@ def _run_migration(release: Path, config_path: Path) -> None:
         raise UpdateError(detail or "Config migration failed")
 
 
-def _wait_healthy(health_url: str, version: str, timeout: float) -> bool:
+HEALTH_READ_LIMIT = 1_048_576
+
+
+def _wait_healthy(health_url: str, version: str, timeout: float, why: list[str] | None = None) -> bool:
+    """Wait for /api/health to say ok with this version.
+
+    1.0.28: reads the whole answer (through 1.0.27 only 4096 bytes, so a long
+    screen log made every install roll back) and, through ``why``, says what
+    was last seen so a rollback can explain itself on the setup page.
+    """
     deadline = time.monotonic() + timeout
+    last = "did not answer"
     while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(health_url, timeout=2) as response:
-                body = json.loads(response.read(4096).decode("utf-8"))
+                body = json.loads(response.read(HEALTH_READ_LIMIT).decode("utf-8"))
             if isinstance(body, dict) and body.get("ok") is True and body.get("version") == version:
                 return True
+            if isinstance(body, dict) and body.get("version") and body.get("version") != version:
+                last = f"answered as Version {body.get('version')}"
+            else:
+                last = "answered, but not as ready"
+        except ValueError:
+            last = "answered, but the answer could not be read"
         except Exception:
             pass
         time.sleep(0.3)
+    if why is not None:
+        why.append(last)
     return False
+
+
+def _service_log_tail(since: float, lines: int = 6) -> str:
+    """The last few lines flight-tracker.service logged since the switch (best effort)."""
+    try:
+        result = subprocess.run(
+            ["journalctl", "-u", "flight-tracker.service", f"--since=@{int(since)}", "-n", str(lines), "-o", "cat", "--no-pager"],
+            check=False, capture_output=True, timeout=10,
+        )
+    except Exception:
+        return ""
+    text = " | ".join(line.strip() for line in result.stdout.decode("utf-8", "replace").splitlines() if line.strip())
+    return text[-300:]
+
+
+def _health_failure(version: str, timeout: float, why: list[str], since: float, service_log: Callable[[float], str] | None) -> str:
+    seen = why[0] if why else "did not answer"
+    reason = f"Update to Version {version} failed. Version {version} {seen} within {int(timeout)} s."
+    tail = (service_log or _service_log_tail)(since) if seen == "did not answer" else ""
+    return f"{reason} Service log: {tail}" if tail else reason
 
 
 def systemd_restart(_current: Path) -> None:
@@ -990,6 +1028,7 @@ def apply_update(
     state_dir: Path | None = None,
     keys_dir: Path | None = None,
     fetch: Callable[..., bytes] | None = None,
+    service_log: Callable[[float], str] | None = None,
 ) -> dict[str, Any]:
     """Download a signed release, switch to it, and roll back if it stays down.
 
@@ -1074,10 +1113,12 @@ def apply_update(
             atomic_write(backup, read_nofollow(config_path), 0o600)
         try:
             _run_migration(final, config_path)
+            switched_at = time.time()
             switch_current(root, final)
             restart(root / "current")
-            if not _wait_healthy(health_url, found["version"], health_timeout):
-                raise UpdateError(f"Update to Version {found['version']} failed.")
+            why: list[str] = []
+            if not _wait_healthy(health_url, found["version"], health_timeout, why):
+                raise UpdateError(_health_failure(found["version"], health_timeout, why, switched_at, service_log))
         except Exception as exc:
             if backup.is_file() and config_path.parent.is_dir():
                 atomic_write(config_path, read_nofollow(backup), 0o644)

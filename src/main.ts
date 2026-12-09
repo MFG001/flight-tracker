@@ -439,7 +439,7 @@ function persist(): void {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(config),
-    }).finally(() => {
+    }).then(drain, () => undefined).finally(() => {
       saving -= 1;
     });
   }, 400);
@@ -1505,7 +1505,7 @@ async function pollNight(): Promise<void> {
     return;
   }
   const response = await fetch("/api/night");
-  if (!response.ok) return;
+  if (!response.ok) return drain(response);
   const body = (await response.json()) as { night?: boolean; brightness?: number; backlightOk?: boolean };
   nightOn = Boolean(body.night);
   nightLevel = body.brightness ?? 25;
@@ -1515,7 +1515,7 @@ async function pollNight(): Promise<void> {
 
 async function pollNearest(): Promise<void> {
   const response = await fetch(`/api/nearest?lat=${config.home.lat}&lon=${config.home.lon}`);
-  if (!response.ok) return;
+  if (!response.ok) return drain(response);
   const body = (await response.json()) as { airport?: { icao?: string; name?: string; city?: string } | null };
   const airport = body.airport;
   const el = document.querySelector<HTMLElement>("#idle-airport");
@@ -1536,7 +1536,7 @@ async function pollSharedConfig(): Promise<void> {
   if (saveTimer || saving) return;
   const edits = localEdits;
   const response = await fetchOk("/api/config", 8000);
-  if (!response.ok) return;
+  if (!response.ok) return drain(response);
   const next = (await response.json()) as AppConfig;
   // A change made on the glass while this poll was out (or still being
   // saved) wins; the old reply must not bounce the range back.
@@ -1779,6 +1779,7 @@ async function loadDisplay(): Promise<boolean> {
       fetchOk("/api/health"),
     ]);
     if (!cfgRes.ok || !mapRes.ok || !healthRes.ok) {
+      await Promise.all([cfgRes, mapRes, healthRes].map(drain));
       throw new Error("Display server is not ready");
     }
     basemaps = (await mapRes.json()) as Record<string, BasemapInfo>;
@@ -1838,6 +1839,21 @@ function pingUrl(): string {
   return "/api/kiosk/ping?" + q.toString();
 }
 
+/**
+ * 1.0.28: read and drop an answer nobody needs. Through 1.0.27 the check-in
+ * never read its answer, and Chromium keeps one shared-memory file handle
+ * open per unread answer until garbage collection. With one check-in every
+ * 3 s the page's process reached its 1024 open-file limit after about 2920 s
+ * (48.7 minutes), its fetches stopped, and the watchdog restarted the browser.
+ */
+async function drain(response: Response): Promise<void> {
+  try {
+    await response.arrayBuffer();
+  } catch {
+    // The answer was cut off; nothing is held.
+  }
+}
+
 /** 1.0.25: add a line to the screen log on the setup page. Failures are ignored. */
 function reportKioskEvent(reason: string, detail = ""): void {
   if (!kiosk || captureMode) return;
@@ -1846,7 +1862,7 @@ function reportKioskEvent(reason: string, detail = ""): void {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ reason, detail: detail.slice(0, 200) }),
     keepalive: true,
-  }).catch(() => undefined);
+  }).then(drain).catch(() => undefined);
 }
 
 /**
@@ -1882,7 +1898,8 @@ function startKioskHeartbeat(): void {
     if (beatStats.lastBeatAt) beatStats.maxGapMs = Math.max(beatStats.maxGapMs, now - beatStats.lastBeatAt);
     beatStats.lastBeatAt = now;
     beatStats.sent += 1;
-    void fetchOk(pingUrl(), 2500).then((response) => {
+    void fetchOk(pingUrl(), 2500).then(async (response) => {
+      await drain(response);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       beatStats.maxGapMs = 0;
     }).catch((error: unknown) => {
@@ -1899,7 +1916,9 @@ function startKioskHeartbeat(): void {
     // reached the server; the watchdog then took any 15 s pause of the page
     // itself for a crashed browser.
     const workerPing = JSON.stringify(new URL("/api/kiosk/ping?from=worker", location.href).href);
-    const src = `setInterval(function () { fetch(${workerPing}, { cache: "no-store" }).catch(function () {}); }, 3000);`;
+    // 1.0.28: read each answer. An unread answer keeps a file handle open in
+    // the page's process until garbage collection, one per check-in.
+    const src = `setInterval(function () { fetch(${workerPing}, { cache: "no-store" }).then(function (r) { return r.arrayBuffer(); }).catch(function () {}); }, 3000);`;
     new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
   } catch {
     // Workers can be missing; the page's own check-in above still runs.
@@ -1956,11 +1975,11 @@ async function boot(): Promise<void> {
     const now = Date.now();
     if (now - lastActivity < 30000) return;
     lastActivity = now;
-    void fetch("/api/activity", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    void fetch("/api/activity", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(drain).catch(() => undefined);
   });
   const refreshUpdateDot = async () => {
     const response = await fetch("/api/updates");
-    if (!response.ok) return;
+    if (!response.ok) return drain(response);
     const body = (await response.json()) as { available?: boolean };
     const dot = document.querySelector<HTMLElement>("#update-dot");
     if (dot) dot.hidden = !body.available;

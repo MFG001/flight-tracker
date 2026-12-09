@@ -49,7 +49,7 @@ except ImportError:
     from server.backlight import list_nodes, write_nodes
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "FlightTracker/1.0.27 (personal flight display; Maverick Field Gear)"
+USER_AGENT = "FlightTracker/1.0.28 (personal flight display; Maverick Field Gear)"
 TILE_LIMIT = 2_000_000
 FEED_LIMIT = 6_000_000
 
@@ -1322,6 +1322,27 @@ def prune_weather_cache(root: Path, cutoff: float) -> int:
     return removed
 
 
+HEALTH_MAX_BYTES = 2048
+
+
+def compact_health(health: dict[str, Any], with_log: bool = False) -> dict[str, Any]:
+    """1.0.28: /api/health stays small.
+
+    The updaters in 1.0.25 to 1.0.27 read only the first 4096 bytes of
+    /api/health after switching versions. With 15 screen-log lines the answer
+    was over 4096 bytes, could not be read, and every update rolled back. The
+    screen log now comes only with ?log=1 (the setup page asks for it).
+    """
+    body = dict(health)
+    if not with_log:
+        body.pop("kioskLog", None)
+        if len(json.dumps(body).encode("utf-8")) > HEALTH_MAX_BYTES:
+            body = {k: (v[:120] if isinstance(v, str) else v) for k, v in body.items()}
+            if isinstance(body.get("backlightNodes"), list):
+                body["backlightNodes"] = body["backlightNodes"][:4]
+    return body
+
+
 def fetch_bytes(url: str, timeout: float = 8, limit: int = TILE_LIMIT) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
     try:
@@ -1457,7 +1478,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     "backlightOk": app.backlight_ok,
                 }
                 health.update(app.kiosk_status())
-                self._json(health)
+                self._json(compact_health(health, query.get("log") == ["1"]))
                 return
             if path == "/api/config":
                 self._json(app.snapshot())

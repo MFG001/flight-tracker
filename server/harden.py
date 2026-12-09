@@ -97,7 +97,7 @@ def wait_healthy(url: str, version: str, timeout: float) -> bool:
     while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(url, timeout=2) as response:
-                body = json.loads(response.read(4096).decode("utf-8"))
+                body = json.loads(response.read(1_048_576).decode("utf-8"))
             if isinstance(body, dict) and body.get("ok") is True and body.get("version") == version:
                 return True
         except Exception:

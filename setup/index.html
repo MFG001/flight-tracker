@@ -944,7 +944,7 @@
         const textEl = $("kiosk-status");
         const swEl = $("sw-screen");
         try {
-          const body = await api("/api/health");
+          const body = await api("/api/health?log=1");
           const text = formatScreenStatus(body);
           if (textEl) textEl.textContent = text;
           if (swEl) swEl.textContent = text;

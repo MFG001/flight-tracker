@@ -319,7 +319,7 @@ class ServerScreenLogTests(unittest.TestCase):
         self.assertEqual(status, 200)
         status, _ = _post(self.port, "/api/kiosk/event", {"reason": "made-up"})
         self.assertEqual(status, 400)
-        health = _get(self.port, "/api/health")
+        health = _get(self.port, "/api/health?log=1")
         self.assertEqual(health["kioskRestarts"], 1)
         log = health["kioskLog"]
         self.assertEqual([item["reason"] for item in log], ["panel-off", "page-crashed", "kiosk-start"])
@@ -334,7 +334,7 @@ class ServerScreenLogTests(unittest.TestCase):
         # The log survives a restart of the display server.
         self.stop()
         self.proc, self.port = _start_server(self.tmp)
-        again = _get(self.port, "/api/health")["kioskLog"]
+        again = _get(self.port, "/api/health?log=1")["kioskLog"]
         self.assertEqual([item["reason"] for item in again], ["panel-off", "page-crashed", "kiosk-start"])
 
     def test_log_is_capped(self) -> None:
@@ -342,7 +342,7 @@ class ServerScreenLogTests(unittest.TestCase):
             _post(self.port, "/api/kiosk/event", {"reason": "canvas-lost"})
         data = json.loads((self.tmp / "cache" / "kiosk-events.json").read_text())
         self.assertEqual(len(data), 40)
-        self.assertEqual(len(_get(self.port, "/api/health")["kioskLog"]), 15)
+        self.assertEqual(len(_get(self.port, "/api/health?log=1")["kioskLog"]), 15)
 
 
 class PageTests(unittest.TestCase):

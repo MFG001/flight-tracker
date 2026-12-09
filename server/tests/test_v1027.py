@@ -78,12 +78,13 @@ class ServerTests(unittest.TestCase):
         self.assertIn("4 check-ins had failed (AbortError", text)
         self.assertIn("12 slow polls skipped", text)
 
-    def test_version_is_1027_everywhere(self) -> None:
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.0.27")
-        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], "1.0.27")
+    def test_version_is_at_least_1027_everywhere(self) -> None:
+        version = (ROOT / "VERSION").read_text().strip()
+        self.assertGreaterEqual(tuple(int(p) for p in version.split(".")), (1, 0, 27))
+        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], version)
         lock = json.loads((ROOT / "package-lock.json").read_text())
-        self.assertEqual((lock["version"], lock["packages"][""]["version"]), ("1.0.27", "1.0.27"))
-        self.assertIn("FlightTracker/1.0.27 ", (ROOT / "server/flighttracker.py").read_text())
+        self.assertEqual((lock["version"], lock["packages"][""]["version"]), (version, version))
+        self.assertIn(f"FlightTracker/{version} ", (ROOT / "server/flighttracker.py").read_text())
         self.assertIn("guard-off", self.app().App.KIOSK_NOTES)
 
 

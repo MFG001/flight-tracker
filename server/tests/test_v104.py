@@ -320,7 +320,7 @@ class ProgressFlowTests(unittest.TestCase):
         self.assertTrue(getattr(caught.exception, "recorded", False))
         last = log[-1]
         self.assertEqual((last["state"], last["stage"], last["target"]), ("rolled-back", "failed", ""))
-        self.assertEqual(last["error"], "Update to Version 3.1.0 failed.")
+        self.assertRegex(last["error"], r"^Update to Version 3\.1\.0 failed\. Version 3\.1\.0 (did not answer|answered[^.]*) within 2 s\.")
         self.assertEqual(last["detail"], "Update failed and rolled back to Version 3.0.0.")
         self.assertEqual(last["current"], "3.0.0")
         self.assertTrue(last["available"])
@@ -430,7 +430,9 @@ class FailedWordingTests(unittest.TestCase):
         updater = (ROOT / "server/updater.py").read_text(encoding="utf-8")
         for literal in re.findall(r'f?"[^"\n]*"', updater):
             self.assertNotIn("healthy", literal.lower(), literal)
-        self.assertIn('''raise UpdateError(f"Update to Version {found['version']} failed.")''', updater)
+        # 1.0.28: the sentence also says what the new version did.
+        self.assertIn('raise UpdateError(_health_failure(found["version"], health_timeout, why, switched_at, service_log))', updater)
+        self.assertIn('reason = f"Update to Version {version} failed. Version {version} {seen} within {int(timeout)} s."', updater)
 
     def test_failed_card_sentence(self) -> None:
         self.assertIn('const reason = /[.!?]$/.test(raw) ? raw : raw + ".";', SETUP)
