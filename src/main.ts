@@ -572,6 +572,42 @@ function renderList(): void {
   }
 }
 
+/**
+ * Destination airport for a flight, looked up by callsign through the Pi
+ * (/api/route, which asks adsbdb.com and caches). "" until known, and "" when
+ * there is no route or the lookup failed, so nothing is shown in that case.
+ */
+const destinationCache = new Map<string, { text: string; until: number }>();
+const destinationPending = new Set<string>();
+
+function destinationText(callsign: string): string {
+  const key = (callsign || "").trim().toUpperCase();
+  if (!/^[A-Z0-9]{2,8}$/.test(key) || !/[A-Z]/.test(key) || !/[0-9]/.test(key)) return "";
+  if (/^N[0-9]/.test(key)) return "";  // a US registration, not an airline flight
+  const hit = destinationCache.get(key);
+  if (hit && hit.until > Date.now()) return hit.text;
+  if (!destinationPending.has(key)) {
+    destinationPending.add(key);
+    fetch(`/api/route?callsign=${encodeURIComponent(key)}`, { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body: { destination?: { code?: string; city?: string } | null } | null) => {
+        const dest = body?.destination;
+        const code = (dest?.code || "").trim();
+        const city = (dest?.city || "").trim();
+        const text = code ? (city && city.toUpperCase() !== code ? `${code} · ${city}` : code) : "";
+        destinationCache.set(key, { text, until: Date.now() + (body ? 30 * 60 * 1000 : 60 * 1000) });
+      })
+      .catch(() => {
+        destinationCache.set(key, { text: "", until: Date.now() + 60 * 1000 });
+      })
+      .finally(() => {
+        destinationPending.delete(key);
+        if (!detail.hidden) renderDetail();
+      });
+  }
+  return hit ? hit.text : "";
+}
+
 function renderDetail(): void {
   const item = aircraft.find((row) => row.id === selectedId);
   if (!item) {
@@ -593,6 +629,9 @@ function renderDetail(): void {
     ["SQUAWK", item.squawk ?? "—"],
     ["FROM", `${formatDistance(dist, config.units)} / ${formatHeading(brg)}`],
   ];
+  // Destination, only when the route lookup found one: no placeholder, no error.
+  const destination = destinationText(item.callsign);
+  if (destination) fields.push(["DEST", destination, "wide"]);
   detailGrid.replaceChildren();
   for (const [label, value, kind] of fields) {
     const wrap = document.createElement("div");

@@ -65,10 +65,10 @@ const SCOPE = "#04140e";
 
 // TFR colors: violet-pink, readable on the dark, light, satellite and scope maps, and
 // different from the white, red, green and amber used for aircraft and home.
-const TFR_LINE = "#E070FF";
-const TFR_FILL = "rgba(224, 112, 255, 0.12)";
+const TFR_LINE = "#FF00FF";
+const TFR_FILL = "rgba(255, 0, 255, 0.12)";
 const TFR_TAG = "rgba(4, 8, 16, 0.86)";
-const TFR_TEXT = "#F6D4FF";
+const TFR_TEXT = "#FF00FF";
 
 
 export interface PlateStats {

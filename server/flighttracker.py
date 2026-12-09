@@ -32,6 +32,7 @@ from adsbfi import AdsbFiFeed, query_radius_nm, radius_url
 from airports import search_airports
 from gpio_input import GpioService
 from tfr import TfrCache
+from route import RouteCache
 from wifi_net import connect_wifi, forget_wifi, load_hotspot, prefer_wifi, saved_wifi, set_country, set_wifi_password, start_setup_hotspot, wifi_scan, wifi_status
 from logic import (
     backlight_value,
@@ -167,6 +168,7 @@ class App:
         self.gpio = GpioService()
         self.weather_cache: dict[str, Any] = {"at": 0.0, "body": None}
         self.tfr = TfrCache()
+        self.routes = RouteCache()
         self.metar_cache: dict[str, Any] = {"at": 0.0, "key": None, "body": None}
         self.remote_cache: dict[str, Any] = {"at": 0.0, "raw": None, "error": None}
         self.adsbfi = AdsbFiFeed(USER_AGENT)
@@ -1528,6 +1530,14 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/tfr":
                 self._json(app.tfr_view(query))
+                return
+            if path == "/api/route":
+                # Destination by callsign (adsbdb.com, cached). Never an error: no route reads as none.
+                try:
+                    body = app.routes.lookup(query.get("callsign", [""])[0])
+                except Exception:
+                    body = {"callsign": "", "destination": None}
+                self._json(body)
                 return
             if path == "/api/metar":
                 cfg = app.snapshot()
