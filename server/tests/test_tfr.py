@@ -335,7 +335,13 @@ class FrontEndTests(unittest.TestCase):
         self.assertIn("scene.tfrs && scene.tfrs.length ? scene.tfrs.map(", radar)
         setup = (ROOT / "setup" / "index.html").read_text()
         self.assertIn('id="tfr-on"', setup)
-        self.assertIn("saveSlice({ tfr: { enabled: $(\"tfr-on\").checked } })", setup)
+        # The TFR switch is in the ALERTS card and is saved with SAVE ALERTS; there is no separate TFR card.
+        alerts = setup[setup.index('<section id="alerts"'):]
+        alerts = alerts[:alerts.index("</section>")]
+        self.assertIn('id="tfr-on"', alerts)
+        self.assertNotIn('<section id="tfr"', setup)
+        self.assertNotIn('id="tfr-save"', setup)
+        self.assertIn("saveSlice({ alerts: want, tfr: { enabled: $(\"tfr-on\").checked } })", setup)
 
 
 if __name__ == "__main__":
