@@ -226,7 +226,7 @@ def default_fetch(url: str, limit: int) -> bytes:
     parts = urlparse(url)
     if parts.scheme != "https" or parts.hostname != ALLOWED_HOST:
         raise ValueError("TFR source must be https://tfr.faa.gov")
-    request = urllib.request.Request(url, headers={"User-Agent": "FlightTracker/1.0.29", "Accept": "*/*"})
+    request = urllib.request.Request(url, headers={"User-Agent": "FlightTracker/1.0.30", "Accept": "*/*"})
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 - host checked above
         data = response.read(limit + 1)
     if len(data) > limit:
