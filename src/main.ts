@@ -1002,6 +1002,7 @@ function frame(now: number): void {
       sweepPeriodMs: sweepPeriod * 1000,
       rings: resolveRings(ringsPref, rangeNm),
       tfrs: config.tfr?.enabled !== false ? tfrShapes : undefined,
+      zooming: rangeShown !== rangeNm,
       trails: trailPoints(now),
       iconSet: activeIconSet(),
       watchOn: Boolean(config.watch?.enabled),

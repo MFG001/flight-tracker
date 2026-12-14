@@ -8,6 +8,11 @@ import type { Aircraft, BackgroundId, TileRequest, Units } from "./types";
 
 /** 1.0.25: an incomplete map picture (a tile still missing) is retried at most this often. */
 export const PLATE_RETRY_MS = 1000;
+/**
+ * 1.0.30: while the range is changing, the map and weather picture is redrawn
+ * at most this often; in between, the last one is shown scaled to the new range.
+ */
+export const ZOOM_PLATE_MS = 350;
 
 export interface RadarWeather {
   enabled: boolean;
@@ -55,6 +60,8 @@ export interface RadarScene {
   beyond?: Aircraft[];
   /** Active TFRs near the view. Drawn under the rings and aircraft. */
   tfrs?: TfrShape[];
+  /** True while the shown range is still moving toward a newly picked range. */
+  zooming?: boolean;
 }
 
 export type TileGetter = (req: TileRequest) => HTMLImageElement | null;
@@ -85,6 +92,41 @@ function tfrColor(tfr: TfrShape, nowSec: number): string {
 
 function tfrFill(tfr: TfrShape, nowSec: number): string {
   return tfrUpcoming(tfr, nowSec) ? TFR_LATER_FILL : TFR_FILL;
+}
+
+interface TfrLabelSpots {
+  /** Label centers inside the round screen, best first. */
+  candidates: { x: number; y: number }[];
+  boxW: number;
+  boxH: number;
+  /** Box around every candidate label, for skipping aircraft labels that cannot touch one. */
+  area: Box;
+  /** The last spot picked (null: none fits) and when, in performance.now() milliseconds. */
+  chosen: { x: number; y: number } | null;
+  pickedAt: number;
+}
+
+/** 1.0.30: how often a TFR label's spot is picked again while the view stays the same. */
+export const TFR_LABEL_PICK_MS = 250;
+
+const tfrSignatures = new WeakMap<TfrShape, string>();
+
+/** Identifies a TFR's outline. The same TFR arrives as a new object on every poll. */
+function tfrSignature(tfr: TfrShape): string {
+  let sig = tfrSignatures.get(tfr);
+  if (sig === undefined) {
+    let sum = 0;
+    let count = 0;
+    for (const ring of tfr.rings) {
+      for (const pt of ring) {
+        count += 1;
+        sum += pt[0] * 31.7 + pt[1] * 17.3 + count;
+      }
+    }
+    sig = `${tfr.id}|${tfr.rings.length}|${count}|${sum.toFixed(5)}`;
+    tfrSignatures.set(tfr, sig);
+  }
+  return sig;
 }
 
 export interface PlateStats {
@@ -130,6 +172,12 @@ export class RadarView {
   private plateIncomplete = false;
   private plateBuiltAt = -Infinity;
   private plateWantKey = "";
+  /** What the picture shows apart from its scale, and its scale (screen px per NM). */
+  private plateBase = "";
+  private platePxPerNm = 0;
+  /** 1.0.30: TFR label candidates for the current view, kept between frames. */
+  private tfrLabelView = "";
+  private tfrLabelSpots = new Map<string, TfrLabelSpots>();
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -144,11 +192,15 @@ export class RadarView {
     this.plateKey = "";
     this.plateWantKey = "";
     this.plateBuiltAt = -Infinity;
+    this.plateBase = "";
+    this.platePxPerNm = 0;
     this.overlay = null;
     this.overlayKey = "";
     this.labelSprites.clear();
     this.labelWidths.clear();
     this.boxCache.clear();
+    this.tfrLabelView = "";
+    this.tfrLabelSpots.clear();
   }
 
   resize(cssW: number, cssH: number, dpr: number): void {
@@ -220,15 +272,49 @@ export class RadarView {
     // was, so after a range change the map and weather radar stayed drawn at
     // the scale of the first animation frame (wrong place, and weather beyond
     // the old range missing) until a new radar frame or a pan rebuilt it.
+    const tfrPart = scene.tfrs && scene.tfrs.length ? scene.tfrs.map(
+      (t) => `${t.id}:${tfrUpcoming(t, Date.now() / 1000) ? "later" : "now"}:${t.rings.length}`).join(",") : "";
     const plateKey = [
       w, h, this.dpr, scene.style, zoom.z, zoom.pxPerWorldPx.toFixed(5), scene.mapUpDeg.toFixed(2),
       scene.centerLat.toFixed(4), scene.centerLon.toFixed(4),
       scene.weather.enabled ? scene.weather.frameId : "",
-      scene.weather.opacity, scene.labels, scene.tfrs && scene.tfrs.length ? scene.tfrs.map((t) => `${t.id}:${tfrUpcoming(t, Date.now() / 1000) ? "later" : "now"}:${t.rings.length}`).join(",") : "",
+      scene.weather.opacity, scene.labels, tfrPart,
     ].join("|");
-    const plate = this.ensurePlate(plateKey, ctx, scene, tiles, scope, zoom.z, zoom.pxPerWorldPx, cx, cy, radius, ringR);
+    // 1.0.30: during a range change the picture was rebuilt on every frame
+    // (map, weather and TFR outlines), which on a Pi made each frame take a
+    // large fraction of a second and could leave the page too busy to answer
+    // the kiosk guard. Now the last picture is scaled to the moving range and
+    // rebuilt at most every ZOOM_PLATE_MS, and once more when the range settles.
+    const plateBase = [
+      w, h, this.dpr, scene.style, scene.mapUpDeg.toFixed(2), scene.centerLat.toFixed(4), scene.centerLon.toFixed(4),
+      scene.weather.enabled ? scene.weather.frameId : "", scene.weather.opacity, scene.labels, tfrPart,
+    ].join("|");
+    const pxPerNm = ringR / scene.rangeNm;
+    const clock = typeof performance !== "undefined" ? performance.now() : Date.now();
+    let plate: HTMLCanvasElement;
+    let plateScale = 1;
+    if (
+      scene.zooming && this.plate && this.plateBase === plateBase && this.platePxPerNm > 0 &&
+      this.plate.width === this.canvas.width && this.plate.height === this.canvas.height &&
+      clock - this.plateBuiltAt < ZOOM_PLATE_MS
+    ) {
+      plate = this.plate;
+      plateScale = pxPerNm / this.platePxPerNm;
+    } else {
+      plate = this.ensurePlate(plateKey, ctx, scene, tiles, scope, zoom.z, zoom.pxPerWorldPx, cx, cy, radius, ringR, plateBase, pxPerNm);
+    }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (plateScale !== 1) {
+      if (plateScale < 1) {
+        // The smaller picture leaves an edge: give it the plain background, not black.
+        ctx.fillStyle = scope ? "#050607" : scene.style === "light" ? "#d5dde4" : "#070b10";
+        ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      }
+      ctx.translate(cx * this.dpr, cy * this.dpr);
+      ctx.scale(plateScale, plateScale);
+      ctx.translate(-cx * this.dpr, -cy * this.dpr);
+    }
     ctx.drawImage(plate, 0, 0);
     ctx.restore();
     ctx.save();
@@ -269,6 +355,8 @@ export class RadarView {
     cy: number,
     radius: number,
     ringR: number,
+    base = "",
+    pxPerNm = 0,
   ): HTMLCanvasElement {
     if (this.plate && this.plateKey === key && this.plate.width === this.canvas.width && this.plate.height === this.canvas.height) {
       return this.plate;
@@ -292,6 +380,8 @@ export class RadarView {
     if (plate.height !== this.canvas.height) plate.height = this.canvas.height;
     this.plateBuiltAt = now;
     this.plateWantKey = key;
+    this.plateBase = base;
+    this.platePxPerNm = pxPerNm;
     const paint = plate.getContext("2d");
     if (!paint) return plate;
     paint.setTransform(1, 0, 0, 1, 0, 0);
@@ -363,11 +453,14 @@ export class RadarView {
     const hud = [this.elementBox(["rangectl"], 3), this.elementBox(["chips"], 3), this.elementBox(["status", "clock", "metar", "attrib"], 3)];
     const placed: Box[] = [];
     const edge = 6;
-    const fits = (lx: number, ly: number, bw: number, bh: number): boolean => {
+    const inCircle = (lx: number, ly: number, bw: number, bh: number): boolean => {
       // All four corners of the label must be inside the circle.
       for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
         if (Math.hypot(lx + (sx * bw) / 2 - cx, ly + (sy * bh) / 2 - cy) > radius - edge) return false;
       }
+      return true;
+    };
+    const clear = (lx: number, ly: number, bw: number, bh: number): boolean => {
       const box = { x: lx - bw / 2, y: ly - bh / 2, w: bw, h: bh };
       return !hud.some((other) => boxesOverlap(box, other)) && !placed.some((other) => boxesOverlap(box, other));
     };
@@ -375,71 +468,107 @@ export class RadarView {
       const { dx, dy } = this.worldDelta(pt[0], pt[1], scene.centerLat, scene.centerLon, z, pxPerWorld);
       return this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
     };
+    if (labels) {
+      // 1.0.30: the label search (outline points, a grid over the shape, and
+      // spots just outside it) only changes when the view or the TFR changes,
+      // so it is kept between frames. Before, it was redone 30 times a second,
+      // which on a Pi took about a quarter of the page's time and left too
+      // little for range changes and new weather pictures (the screen froze).
+      const view = [this.w, this.h, this.dpr, z, pxPerWorld.toFixed(6), scene.centerLat.toFixed(6),
+        scene.centerLon.toFixed(6), scene.mapUpDeg.toFixed(3), cx, cy, radius].join("|");
+      if (view !== this.tfrLabelView) {
+        this.tfrLabelView = view;
+        this.tfrLabelSpots.clear();
+      }
+    }
     for (const tfr of list) {
       const color = tfrColor(tfr, Date.now() / 1000);
-      paint.beginPath();
-      const points: { x: number; y: number }[] = [];
-      for (const ring of tfr.rings) {
-        ring.forEach((pt, index) => {
-          const spot = toPx(pt);
-          if (index === 0) paint.moveTo(spot.x, spot.y);
-          else paint.lineTo(spot.x, spot.y);
-          points.push(spot);
-        });
-        paint.closePath();
-      }
-      if (points.length === 0) continue;
-      if (!labels) {
-        paint.fillStyle = tfrFill(tfr, Date.now() / 1000);
-        paint.fill();
-        paint.setLineDash([10, 6]);
-        paint.lineWidth = 2.5;
-        paint.strokeStyle = color;
-        paint.stroke();
-        paint.setLineDash([]);
-        continue;
-      }
-
       const text = tfr.alt ? `${tfr.label} · ${tfr.alt}` : tfr.label;
-      paint.font = `600 16px "IBM Plex Sans", sans-serif`;
-      paint.textAlign = "center";
-      paint.textBaseline = "middle";
-      const boxW = paint.measureText(text).width + 16;
-      const boxH = 24;
-      // Candidates, best first: just inside the top of the outline, then the
-      // other outline points from the top, then a grid over the part of the
-      // shape on the screen, then a short way outside the outline in each
-      // direction. The one that covers the least aircraft-label area wins
-      // (ties keep this order), so a TFR label does not sit on the aircraft.
-      const candidates: { x: number; y: number }[] = [];
-      const onScreen = points
-        .filter((p) => Math.hypot(p.x - cx, p.y - cy) < radius - edge)
-        .sort((a, b) => a.y - b.y);
-      for (const p of onScreen) candidates.push({ x: p.x, y: p.y + boxH / 2 + 5 });
-      // Keep the search small on a busy picture.
-      if (onScreen.length > 24) candidates.splice(24, onScreen.length - 24);
-      const xs = points.map((p) => p.x);
-      const ys = points.map((p) => p.y);
-      const gx0 = Math.max(Math.min(...xs), cx - radius);
-      const gx1 = Math.min(Math.max(...xs), cx + radius);
-      const gy0 = Math.max(Math.min(...ys), cy - radius);
-      const gy1 = Math.min(Math.max(...ys), cy + radius);
-      for (let gy = gy0; gy <= gy1; gy += 18) {
-        for (let gx = gx0; gx <= gx1; gx += 18) {
-          if (paint.isPointInPath(gx * this.dpr, gy * this.dpr)) candidates.push({ x: gx, y: gy });
+      const spotKey = labels ? `${tfrSignature(tfr)}|${text}` : "";
+      let spots = labels ? this.tfrLabelSpots.get(spotKey) : undefined;
+      if (labels) {
+        paint.font = `600 16px "IBM Plex Sans", sans-serif`;
+        paint.textAlign = "center";
+        paint.textBaseline = "middle";
+      }
+      if (!spots) {
+        paint.beginPath();
+        const points: { x: number; y: number }[] = [];
+        for (const ring of tfr.rings) {
+          ring.forEach((pt, index) => {
+            const spot = toPx(pt);
+            if (index === 0) paint.moveTo(spot.x, spot.y);
+            else paint.lineTo(spot.x, spot.y);
+            points.push(spot);
+          });
+          paint.closePath();
         }
+        if (points.length === 0) continue;
+        if (!labels) {
+          paint.fillStyle = tfrFill(tfr, Date.now() / 1000);
+          paint.fill();
+          paint.setLineDash([10, 6]);
+          paint.lineWidth = 2.5;
+          paint.strokeStyle = color;
+          paint.stroke();
+          paint.setLineDash([]);
+          continue;
+        }
+
+        const boxW = paint.measureText(text).width + 16;
+        const boxH = 24;
+        // Candidates, best first: just inside the top of the outline, then the
+        // other outline points from the top, then a grid over the part of the
+        // shape on the screen, then a short way outside the outline in each
+        // direction. The one that covers the least aircraft-label area wins
+        // (ties keep this order), so a TFR label does not sit on the aircraft.
+        const candidates: { x: number; y: number }[] = [];
+        const onScreen = points
+          .filter((p) => Math.hypot(p.x - cx, p.y - cy) < radius - edge)
+          .sort((a, b) => a.y - b.y);
+        for (const p of onScreen) candidates.push({ x: p.x, y: p.y + boxH / 2 + 5 });
+        // Keep the search small on a busy picture.
+        if (onScreen.length > 24) candidates.splice(24, onScreen.length - 24);
+        const xs = points.map((p) => p.x);
+        const ys = points.map((p) => p.y);
+        const gx0 = Math.max(Math.min(...xs), cx - radius);
+        const gx1 = Math.min(Math.max(...xs), cx + radius);
+        const gy0 = Math.max(Math.min(...ys), cy - radius);
+        const gy1 = Math.min(Math.max(...ys), cy + radius);
+        for (let gy = gy0; gy <= gy1; gy += 18) {
+          for (let gx = gx0; gx <= gx1; gx += 18) {
+            if (paint.isPointInPath(gx * this.dpr, gy * this.dpr)) candidates.push({ x: gx, y: gy });
+          }
+        }
+        const mx = (gx0 + gx1) / 2;
+        const my = (gy0 + gy1) / 2;
+        const halfW = (gx1 - gx0) / 2;
+        const halfH = (gy1 - gy0) / 2;
+        for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1], [-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
+          candidates.push({ x: mx + dx * (halfW + boxW / 2 + 6), y: my + dy * (halfH + boxH / 2 + 6) });
+        }
+        // Only spots whose label fits wholly inside the round screen can win; that never changes for this view.
+        const inside = candidates.filter((c) => inCircle(c.x, c.y, boxW, boxH));
+        let left = Infinity;
+        let top = Infinity;
+        let right = -Infinity;
+        let bottom = -Infinity;
+        for (const c of inside) {
+          left = Math.min(left, c.x - boxW / 2);
+          top = Math.min(top, c.y - boxH / 2);
+          right = Math.max(right, c.x + boxW / 2);
+          bottom = Math.max(bottom, c.y + boxH / 2);
+        }
+        spots = { candidates: inside, boxW, boxH, area: { x: left, y: top, w: right - left, h: bottom - top }, chosen: null, pickedAt: -Infinity };
+        this.tfrLabelSpots.set(spotKey, spots);
       }
-      const mx = (gx0 + gx1) / 2;
-      const my = (gy0 + gy1) / 2;
-      const halfW = (gx1 - gx0) / 2;
-      const halfH = (gy1 - gy0) / 2;
-      for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1], [-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
-        candidates.push({ x: mx + dx * (halfW + boxW / 2 + 6), y: my + dy * (halfH + boxH / 2 + 6) });
-      }
+      const { candidates, boxW, boxH } = spots;
+      // Only the aircraft labels that reach the candidate area can cover a candidate.
+      const near = this.labelHits.filter((hit) => boxesOverlap(hit.box, spots!.area));
       const covered = (x: number, y: number): number => {
         const box = { x: x - boxW / 2, y: y - boxH / 2, w: boxW, h: boxH };
         let area = 0;
-        for (const hit of this.labelHits) {
+        for (const hit of near) {
           const o = hit.box;
           const w = Math.min(box.x + box.w, o.x + o.w) - Math.max(box.x, o.x);
           const h = Math.min(box.y + box.h, o.y + o.h) - Math.max(box.y, o.y);
@@ -447,16 +576,24 @@ export class RadarView {
         }
         return area;
       };
-      let chosen: { x: number; y: number } | undefined;
-      let chosenCover = Infinity;
-      for (const c of candidates) {
-        if (!fits(c.x, c.y, boxW, boxH)) continue;
-        const cover = covered(c.x, c.y);
-        if (cover < chosenCover) {
-          chosen = c;
-          chosenCover = cover;
+      // The spot is picked again a few times a second (aircraft labels move
+      // slowly), not on every frame; a spot that is no longer clear is re-picked at once.
+      const pickNow = typeof performance !== "undefined" ? performance.now() : Date.now();
+      let chosen: { x: number; y: number } | undefined = spots.chosen ?? undefined;
+      if (!chosen || pickNow - spots.pickedAt >= TFR_LABEL_PICK_MS || !clear(chosen.x, chosen.y, boxW, boxH)) {
+        chosen = undefined;
+        let chosenCover = Infinity;
+        for (const c of candidates) {
+          if (!clear(c.x, c.y, boxW, boxH)) continue;
+          const cover = covered(c.x, c.y);
+          if (cover < chosenCover) {
+            chosen = c;
+            chosenCover = cover;
+          }
+          if (cover === 0) break;
         }
-        if (cover === 0) break;
+        spots.chosen = chosen ?? null;
+        spots.pickedAt = pickNow;
       }
       if (!chosen) continue;  // no room for the label on the round screen; the outline is still drawn
       const lx = chosen.x;
@@ -744,8 +881,11 @@ export class RadarView {
     }
     if (!this.overlay || this.overlayKey !== key || this.overlay.width !== this.canvas.width || this.overlay.height !== this.canvas.height) {
       const layer = this.overlay ?? document.createElement("canvas");
-      layer.width = this.canvas.width;
-      layer.height = this.canvas.height;
+      // 1.0.30: setting a canvas size, even to the same value, throws its
+      // picture away and allocates a new one. During a range change this ran
+      // on every frame; now it only happens when the screen size changes.
+      if (layer.width !== this.canvas.width) layer.width = this.canvas.width;
+      if (layer.height !== this.canvas.height) layer.height = this.canvas.height;
       const paint = layer.getContext("2d");
       if (!paint) {
         this.drawRings(ctx, cx, cy, ringR, scene);
