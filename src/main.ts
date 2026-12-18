@@ -94,6 +94,10 @@ const aboutStatus = document.querySelector<HTMLElement>("#about-status")!;
 const sweepBtn = document.querySelector<HTMLButtonElement>("#sweep-toggle")!;
 const trafficList = document.querySelector<HTMLElement>("#traffic-list")!;
 const detailGrid = document.querySelector<HTMLElement>("#d-grid")!;
+const tfrDetail = document.querySelector<HTMLElement>("#tfr-detail")!;
+const tfrTitle = document.querySelector<HTMLElement>("#td-title")!;
+const tfrGrid = document.querySelector<HTMLElement>("#td-grid")!;
+const tfrText = document.querySelector<HTMLElement>("#td-text")!;
 const callEl = document.querySelector<HTMLElement>("#d-call")!;
 
 const PRESETS: number[] = [...RANGE_STEPS];
@@ -166,6 +170,8 @@ let basemaps: Record<string, BasemapInfo> = {};
 let weather: WeatherIndex | null = null;
 // Active FAA TFRs near the view. "unavailable" shows the TFR chip.
 let tfrShapes: TfrShape[] = [];
+/** The TFR whose label was tapped and whose details are open. */
+let selectedTfrId: string | null = null;
 let tfrState: "off" | "pending" | "ok" | "unavailable" = "pending";
 let tfrKeyFetched = "";
 let tfrFetchedAt = 0;
@@ -239,6 +245,7 @@ function buildChrome(): void {
 function openMenu(): void {
   traffic.hidden = true;
   detail.hidden = true;
+  closeTfrDetail();
   selectedId = null;
   menu.hidden = false;
   syncChrome();
@@ -532,7 +539,59 @@ function onKey(key: BezelKey): void {
   if (key === "NAV") persist();
 }
 
+function closeTfrDetail(): void {
+  selectedTfrId = null;
+  tfrDetail.hidden = true;
+}
+
+function tfrTime(sec: number | null | undefined): string {
+  if (!sec) return "—";
+  const d = new Date(sec * 1000);
+  const mon = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][d.getUTCMonth()];
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getUTCDate())} ${mon} ${d.getUTCFullYear()} ${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}Z`;
+}
+
+function renderTfrDetail(): void {
+  const tfr = selectedTfrId ? tfrShapes.find((row) => row.id === selectedTfrId) : undefined;
+  if (!tfr || config.tfr?.enabled === false) {
+    closeTfrDetail();
+    return;
+  }
+  tfrTitle.textContent = tfr.label;
+  const fields: [string, string, string?][] = [];
+  if (tfr.description) fields.push(["WHERE", tfr.description, "wide"]);
+  fields.push(["ALTITUDE", tfr.alt || "—"]);
+  fields.push(["TYPE", tfr.type || "—"]);
+  if (tfr.start) fields.push(["STARTS", tfrTime(tfr.start), "wide"]);
+  if (tfr.end) fields.push(["ENDS", tfrTime(tfr.end), "wide"]);
+  tfrGrid.replaceChildren();
+  for (const [label, value, kind] of fields) {
+    const wrap = document.createElement("div");
+    if (kind) wrap.className = kind;
+    const dt = document.createElement("dt");
+    const dd = document.createElement("dd");
+    dt.textContent = label;
+    dd.textContent = value;
+    wrap.append(dt, dd);
+    tfrGrid.append(wrap);
+  }
+  tfrText.textContent = tfr.notam || "Details not available yet.";
+}
+
+function openTfrDetail(id: string): void {
+  selectedId = null;
+  detail.hidden = true;
+  traffic.hidden = true;
+  selectedTfrId = id;
+  tfrDetail.hidden = false;
+  renderTfrDetail();
+  tfrDetail.querySelector<HTMLElement>(".disc")!.scrollTop = 0;
+  syncChrome();
+}
+
 function select(id: string, fromList = false): void {
+  closeTfrDetail();
   selectedId = id;
   if (fromList) traffic.hidden = true;
   detail.hidden = false;
@@ -1087,6 +1146,7 @@ async function pollAircraft(): Promise<void> {
 async function pollTfr(): Promise<void> {
   if (config.tfr?.enabled === false) {
     tfrState = "off";
+    if (selectedTfrId) closeTfrDetail();
     if (tfrShapes.length) tfrShapes = [];
     tfrKeyFetched = "off";
     return;
@@ -1104,6 +1164,7 @@ async function pollTfr(): Promise<void> {
       return response.json();
     })) as { enabled?: boolean; ok?: boolean; available?: boolean; pending?: boolean; tfrs?: TfrShape[] };
     tfrShapes = Array.isArray(body.tfrs) ? body.tfrs : [];
+    if (selectedTfrId) renderTfrDetail();
     tfrState = body.enabled === false ? "off" : body.pending ? "pending" : body.ok ? "ok" : body.available ? "ok" : "unavailable";
     // Out-of-date but still drawn counts as shown; nothing at all counts as unavailable.
     if (body.ok === false && body.available) tfrState = "ok";
@@ -1317,6 +1378,10 @@ function bindInput(): void {
     syncChrome();
     persist();
   });
+  document.querySelector("#td-close")!.addEventListener("click", () => {
+    closeTfrDetail();
+    syncChrome();
+  });
   document.querySelector("#d-close")!.addEventListener("click", () => {
     selectedId = null;
     detail.hidden = true;
@@ -1422,7 +1487,10 @@ function bindInput(): void {
       if (was && !was.moved) {
         const rect = canvas.getBoundingClientRect();
         const hit = radar.hitTest(event.clientX - rect.left, event.clientY - rect.top);
+        const tfrHit = hit ? null : radar.hitTestTfr(event.clientX - rect.left, event.clientY - rect.top);
         if (hit) select(hit);
+        else if (tfrHit) openTfrDetail(tfrHit);
+        else if (!tfrDetail.hidden) closeTfrDetail();
         else if (!detail.hidden) {
           selectedId = null;
           detail.hidden = true;
@@ -1460,6 +1528,7 @@ function bindInput(): void {
       traffic.hidden = true;
       detail.hidden = true;
       selectedId = null;
+      closeTfrDetail();
       syncChrome();
     }
     if (event.key === "+" || event.key === "=") {
@@ -2081,6 +2150,13 @@ async function boot(): Promise<void> {
   void pollNight();
   void pollNearest();
   screen.addEventListener("pointerdown", (event) => {
+    if (!tfrDetail.hidden) {
+      const t = event.target;
+      if (t instanceof Element && !t.closest("#tfr-detail") && !t.closest("#rangectl") && !t.closest(".hold-target") && t.closest("#screen") !== null && !t.closest("canvas")) {
+        closeTfrDetail();
+        syncChrome();
+      }
+    }
     if (detail.hidden) return;
     const target = event.target;
     if (!(target instanceof Element)) return;

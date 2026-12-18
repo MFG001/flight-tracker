@@ -31,6 +31,10 @@ export interface TfrShape {
   /** Effective start and end, UTC epoch seconds (from the FAA detail). Null when not given. */
   start?: number | null;
   end?: number | null;
+  /** Place and dates from the FAA list, e.g. "San Diego, CA, Saturday, ...". */
+  description?: string;
+  /** The NOTAM text from the FAA detail. */
+  notam?: string;
 }
 
 export interface RadarScene {
@@ -158,6 +162,8 @@ export class RadarView {
   private h = 720;
   private dpr = 1;
   labelHits: LabelHit[] = [];
+  /** TFR label boxes from the last frame, for tapping a TFR label. */
+  tfrLabelHits: { id: string; box: Box }[] = [];
   private plate: HTMLCanvasElement | null = null;
   private plateKey = "";
   private plateStats: PlateStats = { mapDrawn: 0, weatherDrawn: 0, weatherEchoes: null };
@@ -225,6 +231,26 @@ export class RadarView {
     let best: string | null = null;
     let bestD = Infinity;
     for (const hit of this.labelHits) {
+      const vis = hit.box;
+      const padY = Math.max(0, (44 - vis.h) / 2);
+      const padX = 4;
+      if (x < vis.x - padX || x > vis.x + vis.w + padX || y < vis.y - padY || y > vis.y + vis.h + padY) continue;
+      const dx = x < vis.x ? vis.x - x : x > vis.x + vis.w ? x - (vis.x + vis.w) : 0;
+      const dy = y < vis.y ? vis.y - y : y > vis.y + vis.h ? y - (vis.y + vis.h) : 0;
+      const d = Math.hypot(dx, dy);
+      if (d < bestD) {
+        bestD = d;
+        best = hit.id;
+      }
+    }
+    return best;
+  }
+
+  /** The TFR whose label is under (x, y), with the same finger padding as an aircraft label. */
+  hitTestTfr(x: number, y: number): string | null {
+    let best: string | null = null;
+    let bestD = Infinity;
+    for (const hit of this.tfrLabelHits) {
       const vis = hit.box;
       const padY = Math.max(0, (44 - vis.h) / 2);
       const padX = 4;
@@ -446,6 +472,7 @@ export class RadarView {
    */
   private drawTfrs(paint: CanvasRenderingContext2D, scene: RadarScene, z: number, pxPerWorld: number, cx: number, cy: number, labels: boolean): void {
     const list = scene.tfrs;
+    if (labels) this.tfrLabelHits = [];
     if (!list || list.length === 0) return;
     paint.save();
     paint.lineJoin = "round";
@@ -517,11 +544,13 @@ export class RadarView {
 
         const boxW = paint.measureText(text).width + 16;
         const boxH = 24;
-        // Candidates, best first: just inside the top of the outline, then the
-        // other outline points from the top, then a grid over the part of the
-        // shape on the screen, then a short way outside the outline in each
-        // direction. The one that covers the least aircraft-label area wins
-        // (ties keep this order), so a TFR label does not sit on the aircraft.
+        // Candidates: just inside the top of the outline, then the other
+        // outline points from the top, then a grid over the part of the shape
+        // on the screen, then a short way outside the outline in each
+        // direction. They are then ordered by distance from the middle of the
+        // shape, so the label sits on or next to its TFR. Among spots with the
+        // same aircraft-label cover, the one nearest the middle wins, so a TFR
+        // label does not sit on the aircraft.
         const candidates: { x: number; y: number }[] = [];
         const onScreen = points
           .filter((p) => Math.hypot(p.x - cx, p.y - cy) < radius - edge)
@@ -544,11 +573,56 @@ export class RadarView {
         const my = (gy0 + gy1) / 2;
         const halfW = (gx1 - gx0) / 2;
         const halfH = (gy1 - gy0) / 2;
+        // The middle of the shape, and spots on the way from it toward the
+        // middle of the screen, for a shape near the edge where the label
+        // cannot fit at the middle.
+        candidates.push({ x: mx, y: my });
+        for (const f of [0.15, 0.3, 0.45, 0.6, 0.75, 0.9]) {
+          candidates.push({ x: mx + (cx - mx) * f, y: my + (cy - my) * f });
+        }
         for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1], [-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
           candidates.push({ x: mx + dx * (halfW + boxW / 2 + 6), y: my + dy * (halfH + boxH / 2 + 6) });
         }
         // Only spots whose label fits wholly inside the round screen can win; that never changes for this view.
-        const inside = candidates.filter((c) => inCircle(c.x, c.y, boxW, boxH));
+        // A spot whose label would cross the edge of the round screen is moved
+        // toward the middle of the screen just far enough to fit, instead of
+        // being dropped (which used to push edge TFRs' labels well away).
+        const fitted: { x: number; y: number }[] = [];
+        for (const c of candidates) {
+          if (inCircle(c.x, c.y, boxW, boxH)) {
+            fitted.push(c);
+            continue;
+          }
+          // Straight sideways or up/down first, so the label stays level with
+          // its shape; toward the middle of the screen only if that is not enough.
+          let moved: { x: number; y: number } | null = null;
+          for (const f of [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6]) {
+            const qx = { x: c.x + (cx - c.x) * f, y: c.y };
+            if (inCircle(qx.x, qx.y, boxW, boxH)) {
+              moved = qx;
+              break;
+            }
+            const qy = { x: c.x, y: c.y + (cy - c.y) * f };
+            if (inCircle(qy.x, qy.y, boxW, boxH)) {
+              moved = qy;
+              break;
+            }
+          }
+          if (!moved) {
+            for (const f of [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5]) {
+              const q = { x: c.x + (cx - c.x) * f, y: c.y + (cy - c.y) * f };
+              if (inCircle(q.x, q.y, boxW, boxH)) {
+                moved = q;
+                break;
+              }
+            }
+          }
+          if (moved) fitted.push(moved);
+        }
+        const inside = fitted
+          .map((c, i) => ({ c, i, d: Math.hypot(c.x - mx, c.y - my) }))
+          .sort((a, b) => a.d - b.d || a.i - b.i)
+          .map((e) => e.c);
         let left = Infinity;
         let top = Infinity;
         let right = -Infinity;
@@ -599,6 +673,7 @@ export class RadarView {
       const lx = chosen.x;
       const ly = chosen.y;
       placed.push({ x: lx - boxW / 2, y: ly - boxH / 2, w: boxW, h: boxH });
+      this.tfrLabelHits.push({ id: tfr.id, box: { x: lx - boxW / 2, y: ly - boxH / 2, w: boxW, h: boxH } });
       paint.beginPath();
       roundRect(paint, lx - boxW / 2, ly - boxH / 2, boxW, boxH, 12);
       paint.fillStyle = TFR_TAG;

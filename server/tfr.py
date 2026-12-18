@@ -168,7 +168,13 @@ def parse_detail(text: str) -> dict[str, Any]:
     alt = ""
     if upper is not None:
         alt = f"{_alt_text(lower if lower is not None else 0, False)}-{_alt_text(upper, True)}"
-    return {"lowerFt": lower, "upperFt": upper, "alt": alt, "start": start, "end": end}
+    # The NOTAM text (the TFR's written description), shown when a TFR label is tapped.
+    notam = ""
+    for tag in ("txtDescrTraditional", "txtDescrUSNS"):
+        notam = " ".join((root.findtext(f".//{tag}") or "").split())
+        if notam:
+            break
+    return {"lowerFt": lower, "upperFt": upper, "alt": alt, "start": start, "end": end, "notam": notam}
 
 
 def is_expired(detail: dict[str, Any] | None, now: float) -> bool:
@@ -226,7 +232,7 @@ def default_fetch(url: str, limit: int) -> bytes:
     parts = urlparse(url)
     if parts.scheme != "https" or parts.hostname != ALLOWED_HOST:
         raise ValueError("TFR source must be https://tfr.faa.gov")
-    request = urllib.request.Request(url, headers={"User-Agent": "FlightTracker/1.0.30", "Accept": "*/*"})
+    request = urllib.request.Request(url, headers={"User-Agent": "FlightTracker/1.0.31", "Accept": "*/*"})
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 - host checked above
         data = response.read(limit + 1)
     if len(data) > limit:
@@ -266,6 +272,7 @@ class TfrCache:
             fresh[notam] = {
                 "id": notam,
                 "type": type_label(meta.get("type", "")),
+                "description": meta.get("description", ""),
                 "rings": rings,
                 "box": bbox(rings),
             }
@@ -346,6 +353,8 @@ class TfrCache:
                     "end": (detail or {}).get("end"),
                     "label": f"{t['type']} {t['id']}",
                     "alt": alt,
+                    "description": t.get("description", ""),
+                    "notam": (detail or {}).get("notam", ""),
                     "rings": [[[round(p[0], 4), round(p[1], 4)] for p in thin(r)] for r in t["rings"]],
                 })
                 if len(shapes) >= MAX_SHOWN:

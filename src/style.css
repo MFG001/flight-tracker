@@ -704,3 +704,50 @@ body[data-feed="remote"] .local-only { display: none; }
 #update-pop[data-mode="failed"] { border-color: rgba(255, 93, 74, 0.75); }
 #update-pop[data-mode="failed"] h2 { color: #ffb3a8; }
 #update-pop[data-mode="scheduled"] h2 { color: #ffd089; }
+
+/* TFR details, opened by tapping a TFR label. Same card as the flight details. */
+#td-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+  margin: 10px 0 0;
+}
+#td-grid div { display: grid; min-width: 0; }
+#td-grid dt { color: var(--muted); font-size: 10px; letter-spacing: 0.12em; }
+#td-grid dd { margin: 0; font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 14px; }
+#td-grid .wide { grid-column: 1 / -1; }
+#td-text {
+  margin: 10px 0 0;
+  text-align: left;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+/* The text scrolls; CLOSE stays in view under it. */
+#tfr-detail .td-stack {
+  width: 62%;
+  max-height: 72%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+}
+#tfr-detail .td-stack .disc {
+  width: 100%;
+  max-height: none;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding-bottom: 4px;
+}
+#td-close {
+  margin-top: 8px;
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  background: #121a22;
+  border-radius: 999px;
+  padding: 6px 10px;
+  letter-spacing: 0.12em;
+  font-size: 11px;
+  font-weight: 600;
+}
