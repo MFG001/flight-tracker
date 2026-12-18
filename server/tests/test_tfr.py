@@ -327,7 +327,7 @@ class FrontEndTests(unittest.TestCase):
     def test_sources(self):
         main = (ROOT / "src" / "main.ts").read_text()
         self.assertIn("every(5000, pollTfr);", main)
-        self.assertIn("tfrs: config.tfr?.enabled !== false ? tfrShapes : undefined", main)
+        self.assertIn("tfrs: config.tfr?.enabled !== false ? tfrShapes.filter((t) => !tfrUpcoming(t, Date.now() / 1000)) : undefined", main)
         index = (ROOT / "index.html").read_text()
         self.assertIn('id="chip-tfr" hidden>TFR DATA UNAVAILABLE', index)
         radar = (ROOT / "src" / "radar.ts").read_text()

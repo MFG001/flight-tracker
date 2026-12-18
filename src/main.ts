@@ -4,7 +4,7 @@ import "@fontsource/ibm-plex-sans/600.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "./style.css";
 
-import { RadarView, drawOrder, type TfrShape } from "./radar";
+import { RadarView, drawOrder, tfrUpcoming, type TfrShape } from "./radar";
 import { AlertTracker } from "./alerts";
 import { scopeAircraft } from "./scope";
 import { PollGate, aircraftUrl } from "./aircraftpoll";
@@ -1060,7 +1060,8 @@ function frame(now: number): void {
       sweep: params.get("sweep") === "1" || sweepOn,
       sweepPeriodMs: sweepPeriod * 1000,
       rings: resolveRings(ringsPref, rangeNm),
-      tfrs: config.tfr?.enabled !== false ? tfrShapes : undefined,
+      // Only TFRs that are active now are drawn; one that has not started yet stays hidden.
+      tfrs: config.tfr?.enabled !== false ? tfrShapes.filter((t) => !tfrUpcoming(t, Date.now() / 1000)) : undefined,
       zooming: rangeShown !== rangeNm,
       trails: trailPoints(now),
       iconSet: activeIconSet(),

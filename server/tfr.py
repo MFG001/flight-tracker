@@ -232,7 +232,7 @@ def default_fetch(url: str, limit: int) -> bytes:
     parts = urlparse(url)
     if parts.scheme != "https" or parts.hostname != ALLOWED_HOST:
         raise ValueError("TFR source must be https://tfr.faa.gov")
-    request = urllib.request.Request(url, headers={"User-Agent": "FlightTracker/1.0.31", "Accept": "*/*"})
+    request = urllib.request.Request(url, headers={"User-Agent": "FlightTracker/1.0.32", "Accept": "*/*"})
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 - host checked above
         data = response.read(limit + 1)
     if len(data) > limit:
@@ -341,9 +341,11 @@ class TfrCache:
             near.sort(key=lambda t: t["id"])
             for t in near:
                 detail = self._detail(t["id"], budget)
-                # Active and upcoming TFRs are both drawn (SkyVector does the same);
-                # only expired ones are left out. The screen colors them by time.
-                if is_expired(detail, now):
+                # Only TFRs that are active now are sent. Upcoming (not yet
+                # started) and expired TFRs are left out, so the screen is not
+                # cluttered with TFRs that are not in effect. A TFR whose detail
+                # is not loaded yet, or that has no start time, counts as active.
+                if not is_active(detail, now):
                     continue
                 alt = (detail or {}).get("alt", "")
                 shapes.append({

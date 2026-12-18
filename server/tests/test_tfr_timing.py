@@ -1,4 +1,4 @@
-"""TFR timing: active now (red) vs starts later (orange-red), and upcoming TFRs stay on the map."""
+"""TFR timing: only TFRs active now are shown; upcoming (starts later) and expired TFRs are hidden."""
 from __future__ import annotations
 
 import json
@@ -70,7 +70,7 @@ class ExpiredTests(unittest.TestCase):
 
 
 class ViewTimingTests(unittest.TestCase):
-    def test_view_keeps_upcoming_and_sends_times(self):
+    def test_view_hides_upcoming_and_sends_times(self):
         clock = FakeClock(epoch("2026-12-09T18:00:00"))
         dets = {
             "9/0001": ("2026-12-01T00:00:00", "2099-01-01T00:00:00"),  # active
@@ -80,12 +80,23 @@ class ViewTimingTests(unittest.TestCase):
         }
         view = make_cache(dets, clock).view(40.64, -73.78, 20)
         got = {t["id"]: (t["start"], t["end"]) for t in view["tfrs"]}
-        self.assertEqual(set(got), {"9/0001", "9/0002", "9/0003"})
+        # 9/0002 has not started yet and 9/0004 has ended: both hidden. 9/0003 has no times: shown.
+        self.assertEqual(set(got), {"9/0001", "9/0003"})
         self.assertEqual(got["9/0001"], (epoch("2026-12-01T00:00:00"), epoch("2099-01-01T00:00:00")))
-        self.assertEqual(got["9/0002"][0], epoch("2026-12-10T14:00:00"))
         self.assertEqual(got["9/0003"], (None, None))
         for t in view["tfrs"]:
             self.assertNotIn("color", t)
+
+    def test_upcoming_tfr_appears_once_it_starts(self):
+        clock = FakeClock(epoch("2026-12-09T18:00:00"))
+        cache = make_cache({"9/0002": ("2026-12-10T14:00:00", "2099-01-01T00:00:00")}, clock)
+        self.assertEqual(cache.view(40.64, -73.78, 20)["tfrs"], [])
+        clock.t = epoch("2026-12-10T14:00:00")
+        self.assertEqual([t["id"] for t in cache.view(40.64, -73.78, 20)["tfrs"]], ["9/0002"])
+
+    def test_screen_does_not_draw_upcoming_tfrs(self):
+        main = (ROOT / "src" / "main.ts").read_text()
+        self.assertIn("tfrShapes.filter((t) => !tfrUpcoming(t, Date.now() / 1000))", main)
 
     def test_section_parsing_removed(self):
         self.assertFalse(hasattr(tfr, "tfr_color"))
