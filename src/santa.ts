@@ -8,8 +8,8 @@ export const SANTA_CALLSIGN = "SANTA1";
 export const SANTA_TYPE = "SLEIGH";
 export const SANTA_ALT_MIN_FT = 500;
 export const SANTA_ALT_MAX_FT = 45000;
-/** The approved SVG is about 3.2:1, so 96 px long keeps the sleigh readable beside 28 px aircraft. */
-export const SANTA_ICON_LENGTH_PX = 96;
+/** About 45 px long: a bit larger than the 28 px aircraft icons, not oversized. */
+export const SANTA_ICON_LENGTH_PX = 45;
 export const VISIT_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PATH_CYCLE_MS = 42_000;
