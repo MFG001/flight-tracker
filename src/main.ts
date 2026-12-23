@@ -717,7 +717,7 @@ function renderDetail(): void {
   const fields: [string, string, string?][] = [
     ["REG", item.registration || "—"],
     ["TYPE", item.typeCode || "—"],
-    ["OWNER", isSanta(item) ? "SLEIGH" : formatOwner(item.owner), "wide"],
+    ["OWNER", formatOwner(item.owner), "wide"],
     ["CLASS", kindLabel(item.kind)],
     ["ALTITUDE", formatAltitude(item.altFt, item.ground, config.units)],
     ["SPEED", formatSpeed(item.gsKt, config.units)],

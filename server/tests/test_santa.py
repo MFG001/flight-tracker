@@ -30,6 +30,7 @@ import {
   santaShouldShow,
   visitActiveAt,
 } from "./src/santa.ts";
+import { formatOwner } from "./src/format.ts";
 
 const window = {
   dec23_0000: isChristmasEveLocal(new Date(2026, 11, 23, 0, 0, 0)),
@@ -108,6 +109,7 @@ console.log(JSON.stringify({
   sampleCallsign: sample.callsign,
   sampleType: sample.typeCode,
   sampleOwner: sample.owner,
+  formattedOwner: formatOwner(sample.owner),
   sampleSpeed: sample.gsKt,
   onEve,
   offToggle,
@@ -188,6 +190,9 @@ await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].tex
         self.assertEqual(self.data["sampleCallsign"], "RED1")
         self.assertEqual(self.data["sampleType"], "SLEIGH")
         self.assertEqual(self.data["sampleOwner"], "SLEIGH")
+        self.assertEqual(self.data["formattedOwner"], "SLEIGH")
+        main = (ROOT / "src/main.ts").read_text(encoding="utf-8")
+        self.assertIn('["OWNER", formatOwner(item.owner), "wide"]', main)
         self.assertGreaterEqual(self.data["speedMin"], self.data["SANTA_GS_MIN_KT"])
         self.assertLessEqual(self.data["speedMax"], self.data["SANTA_GS_MAX_KT"])
         self.assertGreater(self.data["speedMax"] - self.data["speedMin"], 40)

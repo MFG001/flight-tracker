@@ -145,7 +145,7 @@ export function sourceLabel(source: string, stale: boolean): string {
 /** Corporate suffixes and common agency acronyms that stay uppercase. */
 const OWNER_ACRONYMS = new Set([
   "LLC", "INC", "CO", "LP", "LLP", "LTD", "PLC", "CORP",
-  "USA", "US", "UK", "EU", "FAA", "NASA", "DOD",
+  "USA", "US", "UK", "EU", "FAA", "NASA", "DOD", "SLEIGH",
 ]);
 const OWNER_SMALL = new Set(["AND", "OF", "THE", "FOR"]);
 
