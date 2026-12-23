@@ -361,6 +361,7 @@ export class RadarView {
     ctx.restore();
     this.drawSantaTrail(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy, now);
     this.drawAircraftIcons(ctx, scene, zoom.z, zoom.pxPerWorldPx, now, false, cx, cy);
+    this.drawSantaIcon(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy);
 
     this.drawRingsAndCompass(ctx, cx, cy, ringR, scene, scope);
     this.drawHome(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy);
@@ -371,7 +372,7 @@ export class RadarView {
     this.drawLabelsAndHits(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy, ringR, now);
     if (scene.sweep) this.paintSweep(ctx, scene, now, cx, cy, ringR, zoom.z, zoom.pxPerWorldPx);
     this.drawAircraftIcons(ctx, scene, zoom.z, zoom.pxPerWorldPx, now, true, cx, cy);
-    // Santa is larger than the aircraft icons, so paint the sleigh again above its label.
+    // Paint the sleigh again above labels and any leftover trail marks.
     this.drawSantaIcon(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy);
     ctx.restore();
     ctx.restore();
@@ -890,11 +891,22 @@ export class RadarView {
   ): void {
     const trail = scene.santaTrail;
     if (!trail || trail.length < 2) return;
-    const points = trail.map((point) => {
-      const { dx, dy } = this.worldDelta(point.lat, point.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
-      const spot = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
-      return { x: spot.x, y: spot.y, age: point.age };
-    });
+    const santa = scene.aircraft.find((item) => isSanta(item));
+    let head: { x: number; y: number } | null = null;
+    if (santa) {
+      const { dx, dy } = this.worldDelta(santa.lat, santa.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
+      head = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
+    }
+    // Keep stars behind the sleigh. The icon is 96 px long, so anything inside
+    // that footprint would sit on the silhouette or the reindeer.
+    const clearPx = 52;
+    const points = trail
+      .map((point) => {
+        const { dx, dy } = this.worldDelta(point.lat, point.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
+        const spot = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
+        return { x: spot.x, y: spot.y, age: point.age };
+      })
+      .filter((point) => !head || Math.hypot(point.x - head.x, point.y - head.y) >= clearPx);
     paintSantaTrail(ctx, points, scene.santaNow ?? now);
   }
 
@@ -1338,9 +1350,12 @@ export class RadarView {
   private labelSprites = new Map<string, HTMLCanvasElement | null>();
 
   private santaLabelWidth(ctx: CanvasRenderingContext2D, ident: string): number {
+    const title = santaListName();
+    const altitude = ident.startsWith(title) ? ident.slice(title.length).trim() : ident;
     ctx.save();
     ctx.font = '600 11px "IBM Plex Sans", sans-serif';
-    const w = Math.min(168, Math.max(108, Math.ceil(ctx.measureText(ident).width) + 16));
+    const textW = Math.max(ctx.measureText(title).width, ctx.measureText(altitude).width);
+    const w = Math.ceil(textW) + 12;
     ctx.restore();
     return w;
   }

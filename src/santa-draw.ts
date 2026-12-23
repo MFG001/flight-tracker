@@ -84,28 +84,30 @@ export function paintSantaTrail(
   for (let i = 0; i < points.length; i += 1) {
     const point = points[i];
     const fade = Math.max(0, 1 - point.age);
-    if (fade <= 0.02) continue;
-    const twinkle = 0.55 + 0.45 * Math.sin(now / 180 + i * 1.7);
+    if (fade <= 0.04) continue;
+    const twinkle = 0.62 + 0.38 * Math.sin(now / 180 + i * 1.7);
     const alpha = fade * twinkle;
     const color = TRAIL_COLORS[i % TRAIL_COLORS.length];
-    const starR = 4.2 + 6.4 * fade;
-    ctx.globalAlpha = alpha * 0.35;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(point.x, point.y, starR * 2.1, 0, Math.PI * 2);
-    ctx.fill();
+    // Full star size tapers from about 7 px near the sleigh to about 3 px at the tail.
+    const starSize = 3 + 4 * fade;
+    const starR = starSize / 2;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 1.6;
     ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
     starPath(ctx, point.x, point.y, starR);
     ctx.fill();
-    const dust = 3 + Math.round(4 * fade);
+    ctx.shadowBlur = 0;
+    const dust = 2 + Math.round(3 * fade);
     for (let d = 0; d < dust; d += 1) {
       const seed = (i * 17 + d * 31) % 97;
-      const ox = ((seed * 13) % 11) - 5;
-      const oy = ((seed * 7) % 11) - 5;
-      ctx.globalAlpha = alpha * (0.35 + ((seed % 5) / 10));
+      const ox = ((seed * 13) % 9) - 4;
+      const oy = ((seed * 7) % 7) - 3;
+      const dustR = 0.5 + ((seed % 4) * 0.25);
+      ctx.globalAlpha = alpha * (0.4 + ((seed % 5) / 12));
       ctx.fillStyle = TRAIL_COLORS[(i + d) % TRAIL_COLORS.length];
       ctx.beginPath();
-      ctx.arc(point.x + ox * fade, point.y + oy * fade, 1.1 + (seed % 3) * 0.45, 0, Math.PI * 2);
+      ctx.arc(point.x + ox * (0.45 + 0.55 * fade), point.y + oy * (0.45 + 0.55 * fade), dustR, 0, Math.PI * 2);
       ctx.fill();
     }
   }

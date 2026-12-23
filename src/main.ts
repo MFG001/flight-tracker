@@ -913,7 +913,8 @@ function santaTrailPoints(now: number): { lat: number; lon: number; age: number 
     const pose = santaPoseAt(santaWallClock(), santaPreview.facingLeft);
     const back = pose.facingLeft ? 1 : -1;
     for (let i = 7; i >= 1; i -= 1) {
-      const east = pose.east + back * i * 0.028;
+      // Start behind the sleigh, not under it. 0.20 of range is past the 96 px icon at 20 NM.
+      const east = pose.east + back * (0.16 + i * 0.03);
       const north = pose.north - pose.vy * i * 0.012;
       const ghost = santaAircraft({ ...pose, east, north }, config.home, rangeShown);
       points.unshift({ lat: ghost.lat, lon: ghost.lon, age: i / 8 });
