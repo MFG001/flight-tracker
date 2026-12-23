@@ -112,10 +112,10 @@ The screen stays centered there; it cannot be panned on the display.
 ### SANTA
 
 1. Open **SANTA**.
-2. Leave **Santa sleigh on Christmas Eve** on, or turn it off.
+2. Leave **Santa sleigh on Dec 23 and Christmas Eve** on, or turn it off.
 3. Tap **SAVE SANTA**.
 
-Santa appears only on December 24 local time, in visits of about 30 minutes, and stops at midnight. The setting is on unless you turn it off.
+Santa appears from December 23 00:00 local time through Christmas Eve, in visits of about 30 minutes, and stops at midnight December 25. The setting is on unless you turn it off.
 
 ### TRAILS
 

@@ -1,4 +1,4 @@
-/** Santa sleigh on Christmas Eve: live window, visit cadence, flight pose, altitude. */
+/** Santa sleigh on Dec 23–Dec 24 local time: live window, visit cadence, flight pose, altitude. */
 import { offsetNm } from "./geo";
 import type { Aircraft, Home, Units } from "./types";
 import { blockAltitude } from "./format";
@@ -52,7 +52,12 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/** Local calendar date is Christmas Eve (Dec 24), until midnight Dec 25. */
+/** Local calendar is Dec 23 or Dec 24, from Dec 23 00:00 until midnight Dec 25. */
+export function isSantaLiveLocal(when: Date): boolean {
+  return when.getMonth() === 11 && (when.getDate() === 23 || when.getDate() === 24);
+}
+
+/** Local calendar date is Christmas Eve (Dec 24). */
 export function isChristmasEveLocal(when: Date): boolean {
   return when.getMonth() === 11 && when.getDate() === 24;
 }
@@ -62,12 +67,12 @@ export function santaEnabled(config: { santa?: { enabled?: boolean } } | null | 
 }
 
 /**
- * Deterministic visit list for one local Christmas Eve.
+ * Deterministic visit list for one local day in the Santa window.
  * Each visit lasts about 30 minutes, with a random break before the next.
- * Seeded by year so a refresh keeps the same schedule.
+ * Seeded by year and calendar day so a refresh keeps the same schedule.
  */
-export function christmasEveVisits(year: number): SantaVisit[] {
-  const rand = mulberry32((year * 10000 + 1224) >>> 0);
+function santaDayVisits(year: number, monthDay: number): SantaVisit[] {
+  const rand = mulberry32((year * 10000 + monthDay) >>> 0);
   const visits: SantaVisit[] = [];
   let t = Math.floor(rand() * 8 * 60 * 1000);
   const minVisit = 28 * 60 * 1000;
@@ -84,12 +89,23 @@ export function christmasEveVisits(year: number): SantaVisit[] {
   return visits;
 }
 
+/** Deterministic visit list for local Christmas Eve (Dec 24). */
+export function christmasEveVisits(year: number): SantaVisit[] {
+  return santaDayVisits(year, 1224);
+}
+
+/** Visit list for the local Santa day: Dec 23 or Dec 24. */
+export function santaVisitsForLocalDay(when: Date): SantaVisit[] {
+  const monthDay = when.getDate() === 23 ? 1223 : 1224;
+  return santaDayVisits(when.getFullYear(), monthDay);
+}
+
 export function msSinceLocalMidnight(when: Date): number {
   return ((when.getHours() * 60 + when.getMinutes()) * 60 + when.getSeconds()) * 1000 + when.getMilliseconds();
 }
 
-export function visitActiveAt(when: Date, visits: SantaVisit[] = christmasEveVisits(when.getFullYear())): boolean {
-  if (!isChristmasEveLocal(when)) return false;
+export function visitActiveAt(when: Date, visits: SantaVisit[] = santaVisitsForLocalDay(when)): boolean {
+  if (!isSantaLiveLocal(when)) return false;
   const t = msSinceLocalMidnight(when);
   return visits.some((visit) => t >= visit.startMs && t < visit.endMs);
 }
@@ -143,7 +159,7 @@ function clampAlt(ft: number): number {
 /** Smooth pose inside the round screen. Preview can lock left or right flight. */
 export function santaPoseAt(when: Date, previewFacingLeft: boolean | null = null): SantaPose {
   const year = when.getFullYear();
-  const t = isChristmasEveLocal(when) || previewFacingLeft != null
+  const t = isSantaLiveLocal(when) || previewFacingLeft != null
     ? (previewFacingLeft != null ? 12 * 60 * 60 * 1000 + when.getMilliseconds() : msSinceLocalMidnight(when))
     : msSinceLocalMidnight(when);
   const cycle = PATH_CYCLE_MS;

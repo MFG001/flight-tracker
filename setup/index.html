@@ -512,9 +512,9 @@
         <section id="santa" class="card"><div class="round-scroll">
           <h2>SANTA</h2>
           <div class="center-group">
-          <label class="check"><input id="santa-on" type="checkbox" checked /> Santa sleigh on Christmas Eve</label>
+          <label class="check"><input id="santa-on" type="checkbox" checked /> Santa sleigh on Dec 23 and Christmas Eve</label>
           </div>
-          <p class="note">On Christmas Eve (Dec 24 local time) Santa flies across the screen in visits of about 30 minutes until midnight. Turn this off to hide Santa.</p>
+          <p class="note">From Dec 23 00:00 local time through Christmas Eve, Santa flies across the screen in visits of about 30 minutes and stops at midnight Dec 25. Turn this off to hide Santa.</p>
           <button id="santa-save" class="primary" type="button">SAVE SANTA</button>
           <p id="santa-status" class="note"></p>
         </div></section>
@@ -1518,7 +1518,7 @@
       $("santa-save").addEventListener("click", () => withSave($("santa-save"), async () => {
         const on = $("santa-on").checked;
         await saveSlice({ santa: { enabled: on } });
-        return on ? "Santa on for Christmas Eve." : "Santa off.";
+        return on ? "Santa on for Dec 23 and Christmas Eve." : "Santa off.";
       }, $("santa-status")));
       let nightLocMode = "zip";
       let nightLocOk = false;

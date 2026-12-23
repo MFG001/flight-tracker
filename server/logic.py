@@ -76,7 +76,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Active FAA Temporary Flight Restrictions drawn on the map (on by default).
     "tfr": {"enabled": True},
     "trails": {"enabled": False, "minutes": 5},
-    # Christmas Eve Santa sleigh. On by default so an update enables it.
+    # Santa sleigh on Dec 23 and Christmas Eve local time. On by default so an update enables it.
     "santa": {"enabled": True},
     "night": {"mode": "off", "fromHour": 22, "toHour": 6, "from": "2200", "to": "0600", "brightness": 25, "loc": "zip", "zip": "", "lat": None, "lon": None},
     "icons": "maverick",
