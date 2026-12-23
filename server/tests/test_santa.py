@@ -1,4 +1,4 @@
-"""Santa sleigh on Dec 23–Dec 24 local time: live window, visit cadence, altitude, and toggle."""
+"""Christmas Eve Santa sleigh: live window, visit cadence, altitude, and toggle."""
 from __future__ import annotations
 
 import json
@@ -20,85 +20,60 @@ import {
   SANTA_ALT_MIN_FT,
   christmasEveVisits,
   isChristmasEveLocal,
-  isSantaLiveLocal,
   parseSantaPreview,
   santaPoseAt,
   santaShouldShow,
-  santaVisitsForLocalDay,
   visitActiveAt,
 } from "./src/santa.ts";
 
 const window = {
-  dec22_2359: isSantaLiveLocal(new Date(2026, 11, 22, 23, 59, 0)),
-  dec23_0000: isSantaLiveLocal(new Date(2026, 11, 23, 0, 0, 0)),
-  dec23_2359: isSantaLiveLocal(new Date(2026, 11, 23, 23, 59, 0)),
-  dec24_0000: isSantaLiveLocal(new Date(2026, 11, 24, 0, 0, 0)),
-  dec24_2359: isSantaLiveLocal(new Date(2026, 11, 24, 23, 59, 0)),
-  dec25_0000: isSantaLiveLocal(new Date(2026, 11, 25, 0, 0, 0)),
-  eveOnlyDec23: isChristmasEveLocal(new Date(2026, 11, 23, 12, 0, 0)),
-  eveOnlyDec24: isChristmasEveLocal(new Date(2026, 11, 24, 12, 0, 0)),
+  dec23_0000: isChristmasEveLocal(new Date(2026, 11, 23, 0, 0, 0)),
+  dec23_2359: isChristmasEveLocal(new Date(2026, 11, 23, 23, 59, 0)),
+  dec24_0000: isChristmasEveLocal(new Date(2026, 11, 24, 0, 0, 0)),
+  dec24_2359: isChristmasEveLocal(new Date(2026, 11, 24, 23, 59, 0)),
+  dec25_0000: isChristmasEveLocal(new Date(2026, 11, 25, 0, 0, 0)),
 };
 
 const visits = christmasEveVisits(2026);
 const visitsAgain = christmasEveVisits(2026);
 const visitsOtherYear = christmasEveVisits(2027);
-const visitsDec23 = santaVisitsForLocalDay(new Date(2026, 11, 23, 12, 0, 0));
-const visitsDec24 = santaVisitsForLocalDay(new Date(2026, 11, 24, 12, 0, 0));
 const durations = visits.map((v) => v.endMs - v.startMs);
 const breaks = visits.slice(1).map((v, i) => v.startMs - visits[i].endMs);
-const durationsDec23 = visitsDec23.map((v) => v.endMs - v.startMs);
-const breaksDec23 = visitsDec23.slice(1).map((v, i) => v.startMs - visitsDec23[i].endMs);
 
-function scanDay(day) {
-  let sawOn = false;
-  let sawOff = false;
-  for (let minute = 0; minute < 24 * 60; minute += 1) {
-    if (visitActiveAt(new Date(2026, 11, day, Math.floor(minute / 60), minute % 60))) sawOn = true;
-    else sawOff = true;
-  }
-  return { sawOn, sawOff };
+function activeAt(h, m, s = 0) {
+  return visitActiveAt(new Date(2026, 11, 24, h, m, s));
 }
 
-const eveScan = scanDay(24);
-const dec23Scan = scanDay(23);
-const sawOn = eveScan.sawOn;
-const sawOff = eveScan.sawOff;
+let sawOn = false;
+let sawOff = false;
+for (let minute = 0; minute < 24 * 60; minute += 1) {
+  if (activeAt(Math.floor(minute / 60), minute % 60)) sawOn = true;
+  else sawOff = true;
+}
 
 const alts = [];
 for (let i = 0; i < 240; i += 1) {
   const pose = santaPoseAt(new Date(2026, 11, 24, 0, 0, i * 30));
   alts.push(pose.altFt);
 }
-const altsDec23 = [];
-for (let i = 0; i < 240; i += 1) {
-  const pose = santaPoseAt(new Date(2026, 11, 23, 0, 0, i * 30));
-  altsDec23.push(pose.altFt);
-}
 
-function firstActive(day, visitsForDay) {
-  const visit = visitsForDay[0];
+function firstActive() {
+  const visit = visits[0];
   const minute = Math.floor(visit.startMs / 60000) + 1;
-  return new Date(2026, 11, day, Math.floor(minute / 60), minute % 60, 0);
+  return new Date(2026, 11, 24, Math.floor(minute / 60), minute % 60, 0);
 }
 
-function santaNowParam(when) {
-  const pad = (n) => String(n).padStart(2, "0");
-  return `santaNow=2026-12-${pad(when.getDate())}T${pad(when.getHours())}:${pad(when.getMinutes())}:00`;
-}
-
-const onEve = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview(""), firstActive(24, visitsDec24));
-const onDec23 = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview(""), firstActive(23, visitsDec23));
-const offToggle = santaShouldShow({ santa: { enabled: false } }, parseSantaPreview(""), firstActive(24, visitsDec24));
-const offToggleDec23 = santaShouldShow({ santa: { enabled: false } }, parseSantaPreview(""), firstActive(23, visitsDec23));
-const missingToggle = santaShouldShow({}, parseSantaPreview(""), firstActive(24, visitsDec24));
-const beforeWindow = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview(""), new Date(2026, 11, 22, 23, 59, 0));
-const previewOffDay = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview("santa=preview"), new Date(2026, 11, 22, 15, 0, 0));
+const onEve = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview(""), firstActive());
+const offToggle = santaShouldShow({ santa: { enabled: false } }, parseSantaPreview(""), firstActive());
+const missingToggle = santaShouldShow({}, parseSantaPreview(""), firstActive());
+const offDec23Start = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview(""), new Date(2026, 11, 23, 0, 0, 0));
+const offDec23End = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview(""), new Date(2026, 11, 23, 23, 59, 0));
+const visitDec23 = visitActiveAt(new Date(2026, 11, 23, 12, 0, 0));
+const visitDec25 = visitActiveAt(new Date(2026, 11, 25, 0, 0, 0));
+const previewOffDay = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview("santa=preview"), new Date(2026, 11, 23, 15, 0, 0));
 const previewToggleOff = santaShouldShow({ santa: { enabled: false } }, parseSantaPreview("santa=preview"), new Date(2026, 11, 24, 12, 0, 0));
 const afterMidnight = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview("santaNow=2026-12-25T00:00:00"), new Date(2026, 11, 24, 12, 0, 0));
-const forcedDec23 = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview(santaNowParam(firstActive(23, visitsDec23))), new Date(2026, 11, 22, 8, 0, 0));
-const forcedEve = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview(santaNowParam(firstActive(24, visitsDec24))), new Date(2026, 11, 22, 8, 0, 0));
-const visitOnDec22 = visitActiveAt(new Date(2026, 11, 22, 12, 0, 0));
-const visitOnDec25 = visitActiveAt(new Date(2026, 11, 25, 0, 0, 0));
+const forcedEve = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview("santaNow=2026-12-24T12:00:00"), new Date(2026, 11, 23, 8, 0, 0));
 
 const left = santaPoseAt(new Date(2026, 11, 24, 18, 0, 0), true);
 const right = santaPoseAt(new Date(2026, 11, 24, 18, 0, 0), false);
@@ -108,34 +83,25 @@ console.log(JSON.stringify({
   visits,
   same: JSON.stringify(visits) === JSON.stringify(visitsAgain),
   yearDiffers: JSON.stringify(visits) !== JSON.stringify(visitsOtherYear),
-  visitsDec23,
-  visitsDec24Match: JSON.stringify(visits) === JSON.stringify(visitsDec24),
-  daysDiffer: JSON.stringify(visitsDec23) !== JSON.stringify(visitsDec24),
   durations,
   breaks,
-  durationsDec23,
-  breaksDec23,
   sawOn,
   sawOff,
-  sawOnDec23: dec23Scan.sawOn,
-  sawOffDec23: dec23Scan.sawOff,
-  altMin: Math.min(...alts, ...altsDec23),
-  altMax: Math.max(...alts, ...altsDec23),
+  altMin: Math.min(...alts),
+  altMax: Math.max(...alts),
   SANTA_ALT_MIN_FT,
   SANTA_ALT_MAX_FT,
   onEve,
-  onDec23,
   offToggle,
-  offToggleDec23,
   missingToggle,
-  beforeWindow,
+  offDec23Start,
+  offDec23End,
+  visitDec23,
+  visitDec25,
   previewOffDay,
   previewToggleOff,
   afterMidnight,
-  forcedDec23,
   forcedEve,
-  visitOnDec22,
-  visitOnDec25,
   leftFacing: left.facingLeft,
   rightFacing: right.facingLeft,
   leftVx: left.vx,
@@ -166,53 +132,41 @@ await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].tex
             raise AssertionError(result.stderr or result.stdout)
         cls.data = json.loads(result.stdout.strip().splitlines()[-1])
 
-    def test_live_window_is_dec23_through_christmas_eve_until_midnight(self) -> None:
+    def test_live_window_is_christmas_eve_local_until_midnight(self) -> None:
         window = self.data["window"]
-        self.assertFalse(window["dec22_2359"])
-        self.assertTrue(window["dec23_0000"])
-        self.assertTrue(window["dec23_2359"])
+        self.assertFalse(window["dec23_0000"])
+        self.assertFalse(window["dec23_2359"])
         self.assertTrue(window["dec24_0000"])
         self.assertTrue(window["dec24_2359"])
         self.assertFalse(window["dec25_0000"])
-        self.assertFalse(window["eveOnlyDec23"])
-        self.assertTrue(window["eveOnlyDec24"])
+        self.assertFalse(self.data["offDec23Start"])
+        self.assertFalse(self.data["offDec23End"])
+        self.assertFalse(self.data["visitDec23"])
+        self.assertFalse(self.data["visitDec25"])
         self.assertFalse(self.data["afterMidnight"])
-        self.assertFalse(self.data["beforeWindow"])
-        self.assertFalse(self.data["visitOnDec22"])
-        self.assertFalse(self.data["visitOnDec25"])
-        self.assertTrue(self.data["onDec23"])
         self.assertTrue(self.data["onEve"])
-        self.assertTrue(self.data["forcedDec23"])
-        self.assertTrue(self.data["forcedEve"])
 
     def test_visits_last_about_30_minutes_with_random_breaks(self) -> None:
         self.assertTrue(self.data["same"])
         self.assertTrue(self.data["yearDiffers"])
-        self.assertTrue(self.data["visitsDec24Match"])
-        self.assertTrue(self.data["daysDiffer"])
         self.assertGreaterEqual(len(self.data["visits"]), 8)
-        self.assertGreaterEqual(len(self.data["visitsDec23"]), 8)
-        for duration in self.data["durations"] + self.data["durationsDec23"]:
+        for duration in self.data["durations"]:
             self.assertGreaterEqual(duration, 28 * 60 * 1000)
             self.assertLessEqual(duration, 32 * 60 * 1000)
         self.assertTrue(self.data["breaks"])
-        self.assertTrue(self.data["breaksDec23"])
-        for brk in self.data["breaks"] + self.data["breaksDec23"]:
+        for brk in self.data["breaks"]:
             self.assertGreaterEqual(brk, 8 * 60 * 1000)
             self.assertLessEqual(brk, 26 * 60 * 1000)
         self.assertTrue(self.data["sawOn"])
         self.assertTrue(self.data["sawOff"])
-        self.assertTrue(self.data["sawOnDec23"])
-        self.assertTrue(self.data["sawOffDec23"])
 
     def test_altitude_stays_between_500_and_45000_ft(self) -> None:
         self.assertGreaterEqual(self.data["altMin"], self.data["SANTA_ALT_MIN_FT"])
         self.assertLessEqual(self.data["altMax"], self.data["SANTA_ALT_MAX_FT"])
         self.assertGreater(self.data["altMax"] - self.data["altMin"], 1000)
 
-    def test_toggle_off_hides_santa_even_on_dec23_and_christmas_eve(self) -> None:
+    def test_toggle_off_hides_santa_even_on_christmas_eve(self) -> None:
         self.assertFalse(self.data["offToggle"])
-        self.assertFalse(self.data["offToggleDec23"])
         self.assertFalse(self.data["previewToggleOff"])
         self.assertTrue(self.data["previewOffDay"])
         self.assertTrue(self.data["missingToggle"])
@@ -248,9 +202,10 @@ class SantaConfigTests(unittest.TestCase):
         self.assertIn('id="santa-on"', html)
         self.assertIn("checked", html[html.index('id="santa-on"') - 40:html.index('id="santa-on"') + 80])
         self.assertIn("SAVE SANTA", html)
-        self.assertIn("Santa sleigh on Dec 23 and Christmas Eve", html)
-        self.assertIn("From Dec 23 00:00 local time through Christmas Eve", html)
+        self.assertIn("Santa sleigh on Christmas Eve", html)
+        self.assertIn("from Dec 24 00:00 local time", html)
         self.assertIn("stops at midnight Dec 25", html)
+        self.assertNotIn("Dec 23", html)
         self.assertIn('saveSlice({ santa: { enabled: on } })', html)
 
     def test_screen_uses_sleigh_icon_and_star_trail(self) -> None:
@@ -260,6 +215,9 @@ class SantaConfigTests(unittest.TestCase):
         self.assertIn("santaTrailPoints", main)
         self.assertIn("paintSantaIcon", radar)
         self.assertIn("paintSantaTrail", radar)
+        santa = (ROOT / "src/santa.ts").read_text(encoding="utf-8")
+        self.assertIn("SANTA_ICON_LENGTH_PX = 95", santa)
+        self.assertIn("SANTA_CLEAR_PX", radar)
         self.assertTrue((ROOT / "src/santa-sleigh.svg").is_file())
         svg = (ROOT / "src/santa-sleigh.svg").read_text(encoding="utf-8")
         self.assertIn("#FF2424", svg)

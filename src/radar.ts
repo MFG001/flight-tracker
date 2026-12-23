@@ -3,7 +3,7 @@ import { bearingDeg, chooseZoom, haversineNm, NM_TO_M, project } from "./geo";
 import { mapLabelIdent } from "./format";
 import { leaderAnchor, placeLabels, type Box, type LabelMemory } from "./labelplace";
 import { paintAircraftIconFast, rotorAngle, type IconSetId, type MaverickMark } from "./icons";
-import { isSanta, santaListName, santaMapIdent } from "./santa";
+import { isSanta, SANTA_CLEAR_PX, SANTA_ICON_LENGTH_PX, santaListName, santaMapIdent } from "./santa";
 import { paintSantaIcon, paintSantaLabel, paintSantaTrail } from "./santa-draw";
 import { formatRing, ringDistances, ringLabelMask } from "./rings";
 import type { Aircraft, BackgroundId, TileRequest, Units } from "./types";
@@ -897,9 +897,9 @@ export class RadarView {
       const { dx, dy } = this.worldDelta(santa.lat, santa.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
       head = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
     }
-    // Keep stars behind the sleigh. The icon is 69 px long, so anything inside
-    // that footprint would sit on the silhouette or the reindeer.
-    const clearPx = 39;
+    // Keep stars behind the sleigh. The icon is 95 px long, so anything inside
+    // that footprint would sit on the silhouette, runners, or reindeer.
+    const clearPx = SANTA_CLEAR_PX;
     const points = trail
       .map((point) => {
         const { dx, dy } = this.worldDelta(point.lat, point.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
@@ -963,7 +963,7 @@ export class RadarView {
       const flashOn = emergency && (scene.capture || Math.floor(now / 500) % 2 === 0);
       if (selected) {
         ctx.beginPath();
-        ctx.arc(0, 0, isSanta(aircraft) ? 26 : 16, 0, Math.PI * 2);
+        ctx.arc(0, 0, isSanta(aircraft) ? Math.ceil(SANTA_ICON_LENGTH_PX * 0.38) : 16, 0, Math.PI * 2);
         ctx.strokeStyle = "rgba(232, 162, 58, 0.95)";
         ctx.lineWidth = 1.5;
         ctx.stroke();
@@ -975,7 +975,7 @@ export class RadarView {
         ctx.stroke();
       }
       if (isSanta(aircraft)) {
-        // Drawn again after labels so the 60 px sleigh stays visible.
+        // Drawn again after labels so the 95 px sleigh stays visible.
       } else {
         paintAircraftIconFast(
           ctx,
@@ -1307,8 +1307,9 @@ export class RadarView {
       shownNow.set(draft.id, { ox, oy });
       const box = { x: draft.x + ox, y: draft.y + oy, w: result.box.w, h: result.box.h };
       if (draft.id === "santa1") {
-        const pad = 39;
-        if (box.x < draft.x + pad && box.x + box.w > draft.x - pad && box.y < draft.y + 18 && box.y + box.h > draft.y - 18) {
+        const pad = SANTA_CLEAR_PX;
+        const padY = Math.ceil(SANTA_ICON_LENGTH_PX * (300 / 965) / 2) + 6;
+        if (box.x < draft.x + pad && box.x + box.w > draft.x - pad && box.y < draft.y + padY && box.y + box.h > draft.y - padY) {
           if (box.x + box.w / 2 >= draft.x) box.x = draft.x + pad;
           else box.x = draft.x - pad - box.w;
         }
