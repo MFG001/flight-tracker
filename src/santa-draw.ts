@@ -114,34 +114,3 @@ export function paintSantaTrail(
   ctx.restore();
 }
 
-export function paintSantaLabel(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  title: string,
-  altitude: string,
-  selected: boolean,
-): void {
-  const r = 6;
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-  ctx.fillStyle = selected ? "rgba(42, 28, 8, 0.92)" : "rgba(6, 10, 14, 0.82)";
-  ctx.fill();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = selected ? "#e8a23a" : "rgba(255,255,255,0.14)";
-  ctx.stroke();
-  ctx.font = '600 11px "IBM Plex Sans", sans-serif';
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "#f4f7fb";
-  ctx.fillText(title, x + 6, y + 11);
-  ctx.fillStyle = GREEN;
-  ctx.fillText(altitude, x + 6, y + 24);
-}

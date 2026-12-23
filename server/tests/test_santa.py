@@ -18,9 +18,14 @@ SCRIPT = r"""
 import {
   SANTA_ALT_MAX_FT,
   SANTA_ALT_MIN_FT,
+  SANTA_CALLSIGN,
+  SANTA_GS_MAX_KT,
+  SANTA_GS_MIN_KT,
+  SANTA_TYPE,
   christmasEveVisits,
   isChristmasEveLocal,
   parseSantaPreview,
+  santaAircraft,
   santaPoseAt,
   santaShouldShow,
   visitActiveAt,
@@ -52,10 +57,13 @@ for (let minute = 0; minute < 24 * 60; minute += 1) {
 }
 
 const alts = [];
+const speeds = [];
 for (let i = 0; i < 240; i += 1) {
   const pose = santaPoseAt(new Date(2026, 11, 24, 0, 0, i * 30));
   alts.push(pose.altFt);
+  speeds.push(pose.gsKt);
 }
+const sample = santaAircraft(santaPoseAt(new Date(2026, 11, 24, 18, 0, 0)), { name: "KJFK", lat: 40.64, lon: -73.78 }, 20);
 
 function firstActive() {
   const visit = visits[0];
@@ -89,8 +97,18 @@ console.log(JSON.stringify({
   sawOff,
   altMin: Math.min(...alts),
   altMax: Math.max(...alts),
+  speedMin: Math.min(...speeds),
+  speedMax: Math.max(...speeds),
   SANTA_ALT_MIN_FT,
   SANTA_ALT_MAX_FT,
+  SANTA_GS_MIN_KT,
+  SANTA_GS_MAX_KT,
+  SANTA_CALLSIGN,
+  SANTA_TYPE,
+  sampleCallsign: sample.callsign,
+  sampleType: sample.typeCode,
+  sampleOwner: sample.owner,
+  sampleSpeed: sample.gsKt,
   onEve,
   offToggle,
   missingToggle,
@@ -165,6 +183,17 @@ await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].tex
         self.assertLessEqual(self.data["altMax"], self.data["SANTA_ALT_MAX_FT"])
         self.assertGreater(self.data["altMax"] - self.data["altMin"], 1000)
 
+    def test_callsign_is_red1_and_speed_varies(self) -> None:
+        self.assertEqual(self.data["SANTA_CALLSIGN"], "RED1")
+        self.assertEqual(self.data["sampleCallsign"], "RED1")
+        self.assertEqual(self.data["sampleType"], "SLEIGH")
+        self.assertEqual(self.data["sampleOwner"], "SLEIGH")
+        self.assertGreaterEqual(self.data["speedMin"], self.data["SANTA_GS_MIN_KT"])
+        self.assertLessEqual(self.data["speedMax"], self.data["SANTA_GS_MAX_KT"])
+        self.assertGreater(self.data["speedMax"] - self.data["speedMin"], 40)
+        self.assertGreaterEqual(self.data["sampleSpeed"], self.data["SANTA_GS_MIN_KT"])
+        self.assertLessEqual(self.data["sampleSpeed"], self.data["SANTA_GS_MAX_KT"])
+
     def test_toggle_off_hides_santa_even_on_christmas_eve(self) -> None:
         self.assertFalse(self.data["offToggle"])
         self.assertFalse(self.data["previewToggleOff"])
@@ -217,7 +246,15 @@ class SantaConfigTests(unittest.TestCase):
         self.assertIn("paintSantaTrail", radar)
         santa = (ROOT / "src/santa.ts").read_text(encoding="utf-8")
         self.assertIn("SANTA_ICON_LENGTH_PX = 95", santa)
+        self.assertIn('SANTA_CALLSIGN = "RED1"', santa)
+        self.assertIn("callsign: SANTA_CALLSIGN", santa)
         self.assertIn("SANTA_CLEAR_PX", radar)
+        self.assertIn("isSanta(aircraft) ? SANTA_CALLSIGN", radar)
+        self.assertNotIn("paintSantaLabel", radar)
+        self.assertNotIn("SANTA1", santa)
+        self.assertNotIn("SANTA1", radar)
+        self.assertNotIn("SANTA1", main)
+        self.assertIn("SANTA_CALLSIGN", main)
         self.assertTrue((ROOT / "src/santa-sleigh.svg").is_file())
         svg = (ROOT / "src/santa-sleigh.svg").read_text(encoding="utf-8")
         self.assertIn("#FF2424", svg)

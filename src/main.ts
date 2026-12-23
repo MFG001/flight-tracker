@@ -30,7 +30,7 @@ import {
   parseSantaPreview,
   recordSantaTrail,
   santaAircraft,
-  santaListName,
+  SANTA_CALLSIGN,
   santaPoseAt,
   santaShouldShow,
   type SantaTrailPoint,
@@ -713,11 +713,11 @@ function renderDetail(): void {
   const placed = placeAircraft(item, performance.now());
   const dist = haversineNm(config.home.lat, config.home.lon, placed.lat, placed.lon);
   const brg = (bearingDeg(config.home.lat, config.home.lon, placed.lat, placed.lon) + 360) % 360;
-  callEl.textContent = isSanta(item) ? santaListName() : item.callsign;
+  callEl.textContent = isSanta(item) ? SANTA_CALLSIGN : item.callsign;
   const fields: [string, string, string?][] = [
     ["REG", item.registration || "—"],
     ["TYPE", item.typeCode || "—"],
-    ["OWNER", formatOwner(item.owner), "wide"],
+    ["OWNER", isSanta(item) ? "SLEIGH" : formatOwner(item.owner), "wide"],
     ["CLASS", kindLabel(item.kind)],
     ["ALTITUDE", formatAltitude(item.altFt, item.ground, config.units)],
     ["SPEED", formatSpeed(item.gsKt, config.units)],
@@ -1182,7 +1182,7 @@ function applyCaptureTraffic(list: Aircraft[]): void {
       if (!selectedId) selectedId = target.id;
     }
   }
-  if ((want || params.get("owner") === "long") && selectedId && list.some((row) => row.id === selectedId)) {
+  if ((want || params.get("owner") === "long") && selectedId && trafficWithSanta().some((row) => row.id === selectedId)) {
     detail.hidden = false;
   }
 }

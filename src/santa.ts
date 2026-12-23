@@ -1,13 +1,14 @@
 /** Santa sleigh on Christmas Eve: live window, visit cadence, flight pose, altitude. */
 import { offsetNm } from "./geo";
-import type { Aircraft, Home, Units } from "./types";
-import { blockAltitude } from "./format";
+import type { Aircraft, Home } from "./types";
 
 export const SANTA_ID = "santa1";
-export const SANTA_CALLSIGN = "SANTA1";
+export const SANTA_CALLSIGN = "RED1";
 export const SANTA_TYPE = "SLEIGH";
 export const SANTA_ALT_MIN_FT = 500;
 export const SANTA_ALT_MAX_FT = 45000;
+export const SANTA_GS_MIN_KT = 380;
+export const SANTA_GS_MAX_KT = 620;
 /** 95 px long (~95×30), keeping the approved sleigh aspect ratio. */
 export const SANTA_ICON_LENGTH_PX = 95;
 /** Half the sleigh length, plus a small gap so the trail and label clear the runners. */
@@ -178,6 +179,8 @@ export function santaPoseAt(when: Date, previewFacingLeft: boolean | null = null
   const climb = Math.cos((t / 1000) * 0.11 + year * 0.17);
   const altFt = Math.round(clampAlt(500 + (0.5 + 0.5 * wave) * (SANTA_ALT_MAX_FT - SANTA_ALT_MIN_FT)));
   const vsFpm = Math.round(climb * 1800);
+  const speedWave = Math.sin((t / 1000) * 0.073 + year * 0.29);
+  const gsKt = Math.round(SANTA_GS_MIN_KT + (0.5 + 0.5 * speedWave) * (SANTA_GS_MAX_KT - SANTA_GS_MIN_KT));
   return {
     east,
     north,
@@ -186,7 +189,7 @@ export function santaPoseAt(when: Date, previewFacingLeft: boolean | null = null
     track,
     altFt,
     vsFpm,
-    gsKt: 420,
+    gsKt,
     facingLeft: previewFacingLeft ?? vx < 0,
   };
 }
@@ -196,7 +199,7 @@ export function santaAircraft(pose: SantaPose, home: Home, rangeNm: number): Air
   return {
     id: SANTA_ID,
     hex: null,
-    callsign: `${SANTA_CALLSIGN} (${SANTA_TYPE})`,
+    callsign: SANTA_CALLSIGN,
     registration: null,
     typeCode: SANTA_TYPE,
     owner: "SLEIGH",
@@ -220,14 +223,6 @@ export function santaAircraft(pose: SantaPose, home: Home, rangeNm: number): Air
 
 export function isSanta(item: { id?: string; mark?: string } | null | undefined): boolean {
   return Boolean(item && (item.id === SANTA_ID || item.mark === "santa"));
-}
-
-export function santaListName(): string {
-  return `${SANTA_CALLSIGN} (${SANTA_TYPE})`;
-}
-
-export function santaMapIdent(altFt: number | null, units: Units): string {
-  return `${santaListName()}  ${blockAltitude(altFt, false, units)}`;
 }
 
 export interface SantaTrailPoint {
