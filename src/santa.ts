@@ -8,8 +8,8 @@ export const SANTA_CALLSIGN = "SANTA1";
 export const SANTA_TYPE = "SLEIGH";
 export const SANTA_ALT_MIN_FT = 500;
 export const SANTA_ALT_MAX_FT = 45000;
-/** 64 px long: larger than the 28 px aircraft icons, still compact on the round screen. */
-export const SANTA_ICON_LENGTH_PX = 64;
+/** 69 px long, keeping the approved sleigh aspect ratio. */
+export const SANTA_ICON_LENGTH_PX = 69;
 export const VISIT_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PATH_CYCLE_MS = 42_000;

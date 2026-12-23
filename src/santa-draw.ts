@@ -82,6 +82,8 @@ export function paintSantaTrail(
   if (points.length < 2) return;
   ctx.save();
   for (let i = 0; i < points.length; i += 1) {
+    // Draw every other sample so the trail stays light and spaced out.
+    if (i % 2 === 1) continue;
     const point = points[i];
     const fade = Math.max(0, 1 - point.age);
     if (fade <= 0.04) continue;
@@ -92,22 +94,22 @@ export function paintSantaTrail(
     const starSize = 3 + 3 * fade;
     const starR = starSize / 2;
     ctx.shadowColor = color;
-    ctx.shadowBlur = 1.6;
+    ctx.shadowBlur = 1.4;
     ctx.globalAlpha = alpha;
     ctx.fillStyle = color;
     starPath(ctx, point.x, point.y, starR);
     ctx.fill();
     ctx.shadowBlur = 0;
-    const dust = 2 + Math.round(3 * fade);
+    const dust = fade > 0.55 ? 2 : 1;
     for (let d = 0; d < dust; d += 1) {
       const seed = (i * 17 + d * 31) % 97;
-      const ox = ((seed * 13) % 9) - 4;
-      const oy = ((seed * 7) % 7) - 3;
-      const dustR = 0.5 + ((seed % 4) * 0.25);
-      ctx.globalAlpha = alpha * (0.4 + ((seed % 5) / 12));
+      const ox = ((seed * 13) % 11) - 5;
+      const oy = ((seed * 7) % 9) - 4;
+      const dustR = 0.5 + ((seed % 3) * 0.25);
+      ctx.globalAlpha = alpha * (0.35 + ((seed % 5) / 14));
       ctx.fillStyle = TRAIL_COLORS[(i + d) % TRAIL_COLORS.length];
       ctx.beginPath();
-      ctx.arc(point.x + ox * (0.45 + 0.55 * fade), point.y + oy * (0.45 + 0.55 * fade), dustR, 0, Math.PI * 2);
+      ctx.arc(point.x + ox * (0.55 + 0.45 * fade), point.y + oy * (0.55 + 0.45 * fade), dustR, 0, Math.PI * 2);
       ctx.fill();
     }
   }

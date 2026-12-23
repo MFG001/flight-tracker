@@ -897,9 +897,9 @@ export class RadarView {
       const { dx, dy } = this.worldDelta(santa.lat, santa.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
       head = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
     }
-    // Keep stars behind the sleigh. The icon is 64 px long, so anything inside
+    // Keep stars behind the sleigh. The icon is 69 px long, so anything inside
     // that footprint would sit on the silhouette or the reindeer.
-    const clearPx = 36;
+    const clearPx = 39;
     const points = trail
       .map((point) => {
         const { dx, dy } = this.worldDelta(point.lat, point.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
@@ -963,7 +963,7 @@ export class RadarView {
       const flashOn = emergency && (scene.capture || Math.floor(now / 500) % 2 === 0);
       if (selected) {
         ctx.beginPath();
-        ctx.arc(0, 0, isSanta(aircraft) ? 24 : 16, 0, Math.PI * 2);
+        ctx.arc(0, 0, isSanta(aircraft) ? 26 : 16, 0, Math.PI * 2);
         ctx.strokeStyle = "rgba(232, 162, 58, 0.95)";
         ctx.lineWidth = 1.5;
         ctx.stroke();
@@ -1307,7 +1307,7 @@ export class RadarView {
       shownNow.set(draft.id, { ox, oy });
       const box = { x: draft.x + ox, y: draft.y + oy, w: result.box.w, h: result.box.h };
       if (draft.id === "santa1") {
-        const pad = 36;
+        const pad = 39;
         if (box.x < draft.x + pad && box.x + box.w > draft.x - pad && box.y < draft.y + 18 && box.y + box.h > draft.y - 18) {
           if (box.x + box.w / 2 >= draft.x) box.x = draft.x + pad;
           else box.x = draft.x - pad - box.w;
