@@ -88,8 +88,8 @@ export function paintSantaTrail(
     const twinkle = 0.62 + 0.38 * Math.sin(now / 180 + i * 1.7);
     const alpha = fade * twinkle;
     const color = TRAIL_COLORS[i % TRAIL_COLORS.length];
-    // Full star size tapers from about 5 px near the sleigh to about 2.5 px at the tail.
-    const starSize = 2.5 + 2.5 * fade;
+    // Full star size tapers from about 6 px near the sleigh to about 3 px at the tail.
+    const starSize = 3 + 3 * fade;
     const starR = starSize / 2;
     ctx.shadowColor = color;
     ctx.shadowBlur = 1.6;
