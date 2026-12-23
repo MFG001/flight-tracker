@@ -105,6 +105,7 @@ If you are bringing up a different Waveshare 720 × 720 board, such as 4-DSI-TOU
 | `night.from`, `night.to` | Custom hours as `HHMM`, used when `mode` is `schedule` |
 | `night.loc` | `zip` (US ZIP code) or coordinates (`lat` / `lon`) for sunrise and sunset. This is for this unit, not the map center |
 | `night.zip`, `night.lat`, `night.lon` | Night-dim location. A US ZIP is looked up offline from the bundled Census ZCTA table |
+| `santa.enabled` | Christmas Eve Santa sleigh. On by default |
 | `icons` | Always Maverick |
 | `gpio` | Optional buttons and encoder. Off by default |
 | `fan` | Optional `gpio-fan` pin and temperature |

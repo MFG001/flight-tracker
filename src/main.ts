@@ -24,6 +24,19 @@ import {
   type UpdateView,
 } from "./updatepop";
 import { recordTrails as addTrailPoints, trailLines, type TrailPoint } from "./trails";
+import {
+  SANTA_ID,
+  isSanta,
+  parseSantaPreview,
+  recordSantaTrail,
+  santaAircraft,
+  santaListName,
+  santaPoseAt,
+  santaShouldShow,
+  type SantaTrailPoint,
+} from "./santa";
+import { preloadSantaIcon, setSantaIconUrl } from "./santa-draw";
+import santaSvg from "./santa-sleigh.svg?url";
 import { MAVERICK_LEGEND, clearSpriteCache, iconSetId, paintAircraftIcon, spriteCacheSize, type IconSetId, type MaverickMark } from "./icons";
 import { MAX_RANGE_NM, MIN_RANGE_NM, RANGE_STEPS, resolveRings, snapRange } from "./rings";
 import { bearingDeg, haversineNm } from "./geo";
@@ -124,6 +137,7 @@ let config: AppConfig = {
   watch: { enabled: false, tails: [] },
   alerts: { watch: false, military: false, emergency: false, chime: false },
   trails: { enabled: false, minutes: 5 },
+  santa: { enabled: true },
   night: { mode: "off", fromHour: 22, toHour: 6, from: "2200", to: "0600", brightness: 25 },
   icons: "maverick",
   updates: { url: "https://github.com/MFG001/flight-tracker/releases/latest/download/manifest.json", repo: "MFG001/flight-tracker", channel: "stable", auto: false },
@@ -141,6 +155,10 @@ let savedRange = Number.NaN;
 let nightOn = false;
 let nightLevel = 25;
 const trailHistory = new Map<string, TrailPoint[]>();
+const santaPreview = parseSantaPreview(location.search);
+let santaTrail: SantaTrailPoint[] = [];
+setSantaIconUrl(santaSvg);
+preloadSantaIcon();
 let alertsPrimed = false;
 let background: BackgroundId = config.background;
 let weatherOn = false;
@@ -303,8 +321,24 @@ function inBand(item: Aircraft): boolean {
  * between reports and blends each new report in without a jump or a step back.
  */
 function placeAircraft(item: Aircraft, now: number): Aircraft {
-  if (captureMode) return item;
+  if (captureMode || isSanta(item)) return item;
   return motion.place(item, now);
+}
+
+function santaWallClock(): Date {
+  return santaPreview.now ?? new Date();
+}
+
+function currentSanta(): Aircraft | null {
+  if (!santaShouldShow(config, santaPreview, new Date())) return null;
+  const pose = santaPoseAt(santaWallClock(), santaPreview.facingLeft);
+  return santaAircraft(pose, config.home, rangeShown);
+}
+
+function trafficWithSanta(): Aircraft[] {
+  const santa = currentSanta();
+  if (!santa) return aircraft;
+  return aircraft.concat(santa);
 }
 
 function centerOf(): { lat: number; lon: number } {
@@ -314,7 +348,7 @@ function centerOf(): { lat: number; lon: number } {
 
 function mapUp(): number {
   if (orientation === "north") return 0;
-  const selected = aircraft.find((item) => item.id === selectedId);
+  const selected = trafficWithSanta().find((item) => item.id === selectedId);
   // The smoothed nose direction, so the whole map does not snap at each report.
   const shownTrack = selected ? placeAircraft(selected, performance.now()).track : null;
   if (shownTrack != null) return shownTrack;
@@ -328,7 +362,7 @@ function mapUp(): number {
  */
 function visible(now: number, beyond?: Aircraft[]): Aircraft[] {
   const center = centerOf();
-  return scopeAircraft(aircraft, {
+  const shown = scopeAircraft(aircraft, {
     centerLat: center.lat,
     centerLon: center.lon,
     rangeNm: rangeShown,
@@ -336,6 +370,9 @@ function visible(now: number, beyond?: Aircraft[]): Aircraft[] {
     inBand,
     place: (item) => placeAircraft(item, now),
   }, beyond);
+  const santa = currentSanta();
+  if (santa && inBand(santa)) shown.push(santa);
+  return shown;
 }
 
 /** Standby shows only while nothing is on the scope; checked every frame. */
@@ -601,7 +638,7 @@ function select(id: string, fromList = false): void {
 
 function renderList(): void {
   trafficList.replaceChildren();
-  const rows = aircraft
+  const rows = trafficWithSanta()
     .filter(inBand)
     .map((item) => ({
       item,
@@ -668,7 +705,7 @@ function destinationText(callsign: string): string {
 }
 
 function renderDetail(): void {
-  const item = aircraft.find((row) => row.id === selectedId);
+  const item = trafficWithSanta().find((row) => row.id === selectedId);
   if (!item) {
     detail.hidden = true;
     return;
@@ -676,7 +713,7 @@ function renderDetail(): void {
   const placed = placeAircraft(item, performance.now());
   const dist = haversineNm(config.home.lat, config.home.lon, placed.lat, placed.lon);
   const brg = (bearingDeg(config.home.lat, config.home.lon, placed.lat, placed.lon) + 360) % 360;
-  callEl.textContent = item.callsign;
+  callEl.textContent = isSanta(item) ? santaListName() : item.callsign;
   const fields: [string, string, string?][] = [
     ["REG", item.registration || "—"],
     ["TYPE", item.typeCode || "—"],
@@ -689,7 +726,7 @@ function renderDetail(): void {
     ["FROM", `${formatDistance(dist, config.units)} / ${formatHeading(brg)}`],
   ];
   // Destination, only when the route lookup found one: no placeholder, no error.
-  const destination = destinationText(item.callsign);
+  const destination = isSanta(item) ? "" : destinationText(item.callsign);
   if (destination) fields.push(["DEST", destination, "wide"]);
   detailGrid.replaceChildren();
   for (const [label, value, kind] of fields) {
@@ -856,7 +893,33 @@ function trailPoints(now: number): { id: string; points: { lat: number; lon: num
     }
     return out;
   }
-  return trailLines(trailHistory, visible(now), now, keep);
+  return trailLines(trailHistory, visible(now).filter((item) => !isSanta(item)), now, keep);
+}
+
+function santaTrailPoints(now: number): { lat: number; lon: number; age: number }[] {
+  const santa = currentSanta();
+  if (!santa) {
+    santaTrail = [];
+    return [];
+  }
+  const keep = 12000;
+  santaTrail = recordSantaTrail(santaTrail, santa.lat, santa.lon, now, keep);
+  const points = santaTrail.map((point) => ({
+    lat: point.lat,
+    lon: point.lon,
+    age: Math.min(1, Math.max(0, (now - point.t) / keep)),
+  }));
+  if (santaPreview.facingLeft != null && points.length < 8) {
+    const pose = santaPoseAt(santaWallClock(), santaPreview.facingLeft);
+    const back = pose.facingLeft ? 1 : -1;
+    for (let i = 7; i >= 1; i -= 1) {
+      const east = pose.east + back * i * 0.028;
+      const north = pose.north - pose.vy * i * 0.012;
+      const ghost = santaAircraft({ ...pose, east, north }, config.home, rangeShown);
+      points.unshift({ lat: ghost.lat, lon: ghost.lon, age: i / 8 });
+    }
+  }
+  return points;
 }
 
 function recordTrails(list: Aircraft[], now: number): void {
@@ -1064,6 +1127,9 @@ function frame(now: number): void {
       tfrs: config.tfr?.enabled !== false ? tfrShapes.filter((t) => !tfrUpcoming(t, Date.now() / 1000)) : undefined,
       zooming: rangeShown !== rangeNm,
       trails: trailPoints(now),
+      santaTrail: santaTrailPoints(now),
+      santaFacingLeft: currentSanta() ? santaPoseAt(santaWallClock(), santaPreview.facingLeft).facingLeft : false,
+      santaNow: now,
       iconSet: activeIconSet(),
       watchOn: Boolean(config.watch?.enabled),
     },
@@ -1082,6 +1148,10 @@ function frame(now: number): void {
     wxEchoes = null;
   }
   maybeReady();
+  if (currentSanta()) {
+    if (!traffic.hidden) renderList();
+    if (!detail.hidden && selectedId === SANTA_ID) renderDetail();
+  }
   if (measureOn) noteMeasure(now, onScope, performance.now() - now);
   requestAnimationFrame(frame);
 }
@@ -1097,7 +1167,9 @@ function applyCaptureTraffic(list: Aircraft[]): void {
   if (!captureMode) return;
   const want = params.get("select");
   if (want) {
-    const hit = list.find(
+    const hit = trafficWithSanta().find(
+      (row) => row.id === want || row.callsign === want || (row.registration || "") === want,
+    ) ?? list.find(
       (row) => row.id === want || row.callsign === want || (row.registration || "") === want,
     );
     if (hit) selectedId = hit.id;
@@ -1133,7 +1205,7 @@ async function pollAircraft(): Promise<void> {
   recordTrails(aircraft, performance.now());
   // Alerts follow what is on the scope, not traffic beyond the outer ring.
   noteArrivals(visible(performance.now()));
-  if (selectedId && !aircraft.some((item) => item.id === selectedId)) {
+  if (selectedId && !trafficWithSanta().some((item) => item.id === selectedId)) {
     selectedId = null;
     detail.hidden = true;
   }

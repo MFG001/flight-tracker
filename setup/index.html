@@ -509,6 +509,15 @@
           <button id="alerts-save" class="primary" type="button">SAVE ALERTS</button>
           <p id="alerts-status" class="note"></p>
         </div></section>
+        <section id="santa" class="card"><div class="round-scroll">
+          <h2>SANTA</h2>
+          <div class="center-group">
+          <label class="check"><input id="santa-on" type="checkbox" checked /> Santa sleigh on Christmas Eve</label>
+          </div>
+          <p class="note">On Christmas Eve (Dec 24 local time) Santa flies across the screen in visits of about 30 minutes until midnight. Turn this off to hide Santa.</p>
+          <button id="santa-save" class="primary" type="button">SAVE SANTA</button>
+          <p id="santa-status" class="note"></p>
+        </div></section>
         <section id="trails" class="card"><div class="round-scroll">
           <h2>TRAILS</h2>
           <div class="center-group">
@@ -752,6 +761,7 @@
         $("minimal-text").checked = cfg.minimalText !== false;
         $("wx-on").checked = !!(cfg.weather && cfg.weather.enabled);
         $("tfr-on").checked = !cfg.tfr || cfg.tfr.enabled !== false;
+        $("santa-on").checked = !cfg.santa || cfg.santa.enabled !== false;
         $("wifi-country").value = (cfg.wifi && cfg.wifi.country) || "US";
         for (const sw of document.querySelectorAll(".swatch")) sw.setAttribute("aria-pressed", String(sw.dataset.bg === cfg.background));
         $("units").value = cfg.units;
@@ -1504,6 +1514,12 @@
         await saveSlice({ trails: want });
         return want.enabled ? "Trails on: " + want.minutes + " min behind each aircraft. They build up as aircraft move." : "Trails off.";
       }, $("trails-status")));
+      $("santa-on").addEventListener("change", () => pending("santa-status"));
+      $("santa-save").addEventListener("click", () => withSave($("santa-save"), async () => {
+        const on = $("santa-on").checked;
+        await saveSlice({ santa: { enabled: on } });
+        return on ? "Santa on for Christmas Eve." : "Santa off.";
+      }, $("santa-status")));
       let nightLocMode = "zip";
       let nightLocOk = false;
 

@@ -47,6 +47,8 @@ export interface AppConfig {
   trails: { enabled: boolean; minutes: number };
   /** Draw active FAA TFRs on the map. */
   tfr?: { enabled: boolean };
+  /** Christmas Eve Santa sleigh. On by default when the field is missing. */
+  santa?: { enabled: boolean };
   night: { mode: "off" | "sun" | "schedule"; fromHour: number; toHour: number; from?: string; to?: string; brightness: number; loc?: "zip" | "ll"; zip?: string; lat?: number | null; lon?: number | null };
   display?: { rotation: number; output: string; touchDevice: string; touchMatrix: boolean };
   wifi?: { country: string };

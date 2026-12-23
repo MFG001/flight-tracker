@@ -1,0 +1,199 @@
+"""Christmas Eve Santa sleigh: live window, visit cadence, altitude, and toggle."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import unittest
+from copy import deepcopy
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ESBUILD = ROOT / "node_modules" / "esbuild"
+
+from server.logic import DEFAULT_CONFIG, sanitize_config  # noqa: E402
+
+
+SCRIPT = r"""
+import {
+  SANTA_ALT_MAX_FT,
+  SANTA_ALT_MIN_FT,
+  christmasEveVisits,
+  isChristmasEveLocal,
+  parseSantaPreview,
+  santaPoseAt,
+  santaShouldShow,
+  visitActiveAt,
+} from "./src/santa.ts";
+
+const window = {
+  dec23_2359: isChristmasEveLocal(new Date(2026, 11, 23, 23, 59, 0)),
+  dec24_0000: isChristmasEveLocal(new Date(2026, 11, 24, 0, 0, 0)),
+  dec24_2359: isChristmasEveLocal(new Date(2026, 11, 24, 23, 59, 0)),
+  dec25_0000: isChristmasEveLocal(new Date(2026, 11, 25, 0, 0, 0)),
+};
+
+const visits = christmasEveVisits(2026);
+const visitsAgain = christmasEveVisits(2026);
+const visitsOtherYear = christmasEveVisits(2027);
+const durations = visits.map((v) => v.endMs - v.startMs);
+const breaks = visits.slice(1).map((v, i) => v.startMs - visits[i].endMs);
+
+function activeAt(h, m, s = 0) {
+  return visitActiveAt(new Date(2026, 11, 24, h, m, s));
+}
+
+let sawOn = false;
+let sawOff = false;
+for (let minute = 0; minute < 24 * 60; minute += 1) {
+  if (activeAt(Math.floor(minute / 60), minute % 60)) sawOn = true;
+  else sawOff = true;
+}
+
+const alts = [];
+for (let i = 0; i < 240; i += 1) {
+  const pose = santaPoseAt(new Date(2026, 11, 24, 0, 0, i * 30));
+  alts.push(pose.altFt);
+}
+
+const onEve = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview(""), new Date(2026, 11, 24, 12, 0, 0));
+const offToggle = santaShouldShow({ santa: { enabled: false } }, parseSantaPreview(""), new Date(2026, 11, 24, 12, 0, 0));
+const missingToggle = santaShouldShow({}, parseSantaPreview(""), new Date(2026, 11, 24, 12, 0, 0));
+const previewOffDay = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview("santa=preview"), new Date(2026, 11, 23, 15, 0, 0));
+const previewToggleOff = santaShouldShow({ santa: { enabled: false } }, parseSantaPreview("santa=preview"), new Date(2026, 11, 24, 12, 0, 0));
+const afterMidnight = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview("santaNow=2026-12-25T00:00:00"), new Date(2026, 11, 24, 12, 0, 0));
+const forcedEve = santaShouldShow({ santa: { enabled: true } }, parseSantaPreview("santaNow=2026-12-24T12:00:00"), new Date(2026, 11, 23, 8, 0, 0));
+
+const left = santaPoseAt(new Date(2026, 11, 24, 18, 0, 0), true);
+const right = santaPoseAt(new Date(2026, 11, 24, 18, 0, 0), false);
+
+console.log(JSON.stringify({
+  window,
+  visits,
+  same: JSON.stringify(visits) === JSON.stringify(visitsAgain),
+  yearDiffers: JSON.stringify(visits) !== JSON.stringify(visitsOtherYear),
+  durations,
+  breaks,
+  sawOn,
+  sawOff,
+  altMin: Math.min(...alts),
+  altMax: Math.max(...alts),
+  SANTA_ALT_MIN_FT,
+  SANTA_ALT_MAX_FT,
+  onEve,
+  offToggle,
+  missingToggle,
+  previewOffDay,
+  previewToggleOff,
+  afterMidnight,
+  forcedEve,
+  leftFacing: left.facingLeft,
+  rightFacing: right.facingLeft,
+  leftVx: left.vx,
+  rightVx: right.vx,
+}));
+"""
+
+
+@unittest.skipUnless(shutil.which("node") and ESBUILD.exists(), "node and esbuild (npm ci) are needed")
+class SantaLogicTests(unittest.TestCase):
+    data: dict
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        script = """
+import { build } from "esbuild";
+const out = await build({
+  stdin: { contents: %s, resolveDir: process.cwd(), loader: "ts" },
+  bundle: true, write: false, format: "esm", platform: "node",
+});
+await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].text).toString("base64"));
+""" % json.dumps(SCRIPT)
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode != 0:
+            raise AssertionError(result.stderr or result.stdout)
+        cls.data = json.loads(result.stdout.strip().splitlines()[-1])
+
+    def test_live_window_is_christmas_eve_local_until_midnight(self) -> None:
+        window = self.data["window"]
+        self.assertFalse(window["dec23_2359"])
+        self.assertTrue(window["dec24_0000"])
+        self.assertTrue(window["dec24_2359"])
+        self.assertFalse(window["dec25_0000"])
+        self.assertFalse(self.data["afterMidnight"])
+
+    def test_visits_last_about_30_minutes_with_random_breaks(self) -> None:
+        self.assertTrue(self.data["same"])
+        self.assertTrue(self.data["yearDiffers"])
+        self.assertGreaterEqual(len(self.data["visits"]), 8)
+        for duration in self.data["durations"]:
+            self.assertGreaterEqual(duration, 28 * 60 * 1000)
+            self.assertLessEqual(duration, 32 * 60 * 1000)
+        self.assertTrue(self.data["breaks"])
+        for brk in self.data["breaks"]:
+            self.assertGreaterEqual(brk, 8 * 60 * 1000)
+            self.assertLessEqual(brk, 26 * 60 * 1000)
+        self.assertTrue(self.data["sawOn"])
+        self.assertTrue(self.data["sawOff"])
+
+    def test_altitude_stays_between_500_and_45000_ft(self) -> None:
+        self.assertGreaterEqual(self.data["altMin"], self.data["SANTA_ALT_MIN_FT"])
+        self.assertLessEqual(self.data["altMax"], self.data["SANTA_ALT_MAX_FT"])
+        self.assertGreater(self.data["altMax"] - self.data["altMin"], 1000)
+
+    def test_toggle_off_hides_santa_even_on_christmas_eve(self) -> None:
+        self.assertFalse(self.data["offToggle"])
+        self.assertFalse(self.data["previewToggleOff"])
+        self.assertTrue(self.data["previewOffDay"])
+        self.assertTrue(self.data["leftFacing"])
+        self.assertFalse(self.data["rightFacing"])
+        self.assertLess(self.data["leftVx"], 0)
+        self.assertGreater(self.data["rightVx"], 0)
+
+
+class SantaConfigTests(unittest.TestCase):
+    def test_default_config_turns_santa_on(self) -> None:
+        self.assertEqual(DEFAULT_CONFIG["santa"], {"enabled": True})
+        cfg, errors = sanitize_config(deepcopy(DEFAULT_CONFIG))
+        self.assertEqual(errors, [])
+        self.assertTrue(cfg["santa"]["enabled"])
+
+    def test_missing_santa_field_stays_on(self) -> None:
+        payload = deepcopy(DEFAULT_CONFIG)
+        payload.pop("santa")
+        cfg, errors = sanitize_config(payload)
+        self.assertEqual(errors, [])
+        self.assertTrue(cfg["santa"]["enabled"])
+
+    def test_toggle_off_is_saved(self) -> None:
+        payload = deepcopy(DEFAULT_CONFIG)
+        payload["santa"] = {"enabled": False}
+        cfg, errors = sanitize_config(payload)
+        self.assertEqual(errors, [])
+        self.assertFalse(cfg["santa"]["enabled"])
+
+    def test_setup_page_has_santa_toggle_on_by_default(self) -> None:
+        html = (ROOT / "setup/index.html").read_text(encoding="utf-8")
+        self.assertIn('id="santa-on"', html)
+        self.assertIn("checked", html[html.index('id="santa-on"') - 40:html.index('id="santa-on"') + 80])
+        self.assertIn("SAVE SANTA", html)
+        self.assertIn('saveSlice({ santa: { enabled: on } })', html)
+
+    def test_screen_uses_sleigh_icon_and_star_trail(self) -> None:
+        main = (ROOT / "src/main.ts").read_text(encoding="utf-8")
+        radar = (ROOT / "src/radar.ts").read_text(encoding="utf-8")
+        self.assertIn("santaShouldShow", main)
+        self.assertIn("santaTrailPoints", main)
+        self.assertIn("paintSantaIcon", radar)
+        self.assertIn("paintSantaTrail", radar)
+        self.assertTrue((ROOT / "src/santa-sleigh.svg").is_file())
+        svg = (ROOT / "src/santa-sleigh.svg").read_text(encoding="utf-8")
+        self.assertIn("#FF2424", svg)
+        self.assertIn("#00E65A", svg)
+
+
+if __name__ == "__main__":
+    unittest.main()

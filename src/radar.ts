@@ -3,6 +3,8 @@ import { bearingDeg, chooseZoom, haversineNm, NM_TO_M, project } from "./geo";
 import { mapLabelIdent } from "./format";
 import { leaderAnchor, placeLabels, type Box, type LabelMemory } from "./labelplace";
 import { paintAircraftIconFast, rotorAngle, type IconSetId, type MaverickMark } from "./icons";
+import { isSanta, santaListName, santaMapIdent } from "./santa";
+import { paintSantaIcon, paintSantaLabel, paintSantaTrail } from "./santa-draw";
 import { formatRing, ringDistances, ringLabelMask } from "./rings";
 import type { Aircraft, BackgroundId, TileRequest, Units } from "./types";
 
@@ -58,6 +60,10 @@ export interface RadarScene {
   sweepPeriodMs: number;
   rings?: number;
   trails: { id: string; points: { lat: number; lon: number; age: number }[] }[];
+  /** Santa's sparkling trail, drawn even when normal aircraft trails are off. */
+  santaTrail?: { lat: number; lon: number; age: number }[];
+  santaFacingLeft?: boolean;
+  santaNow?: number;
   iconSet: IconSetId;
   watchOn: boolean;
   /** Traffic just outside the ring: edge ticks only, never icons or a wake. */
@@ -353,6 +359,7 @@ export class RadarView {
     ctx.rotate((-scene.mapUpDeg * Math.PI) / 180);
     this.drawTrails(ctx, scene, zoom.z, zoom.pxPerWorldPx);
     ctx.restore();
+    this.drawSantaTrail(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy, now);
     this.drawAircraftIcons(ctx, scene, zoom.z, zoom.pxPerWorldPx, now, false, cx, cy);
 
     this.drawRingsAndCompass(ctx, cx, cy, ringR, scene, scope);
@@ -364,6 +371,8 @@ export class RadarView {
     this.drawLabelsAndHits(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy, ringR, now);
     if (scene.sweep) this.paintSweep(ctx, scene, now, cx, cy, ringR, zoom.z, zoom.pxPerWorldPx);
     this.drawAircraftIcons(ctx, scene, zoom.z, zoom.pxPerWorldPx, now, true, cx, cy);
+    // Santa is larger than the aircraft icons, so paint the sleigh again above its label.
+    this.drawSantaIcon(ctx, scene, zoom.z, zoom.pxPerWorldPx, cx, cy);
     ctx.restore();
     ctx.restore();
     return this.plateStats;
@@ -851,6 +860,44 @@ export class RadarView {
     };
   }
 
+  private drawSantaIcon(
+    ctx: CanvasRenderingContext2D,
+    scene: RadarScene,
+    z: number,
+    pxPerWorld: number,
+    cx: number,
+    cy: number,
+  ): void {
+    const santa = scene.aircraft.find((item) => isSanta(item));
+    if (!santa) return;
+    const { dx, dy } = this.worldDelta(santa.lat, santa.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
+    if (!Number.isFinite(dx) || Math.hypot(dx, dy) > this.outerRing) return;
+    const spot = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
+    ctx.save();
+    ctx.translate(spot.x, spot.y);
+    paintSantaIcon(ctx, Boolean(scene.santaFacingLeft));
+    ctx.restore();
+  }
+
+  private drawSantaTrail(
+    ctx: CanvasRenderingContext2D,
+    scene: RadarScene,
+    z: number,
+    pxPerWorld: number,
+    cx: number,
+    cy: number,
+    now: number,
+  ): void {
+    const trail = scene.santaTrail;
+    if (!trail || trail.length < 2) return;
+    const points = trail.map((point) => {
+      const { dx, dy } = this.worldDelta(point.lat, point.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
+      const spot = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
+      return { x: spot.x, y: spot.y, age: point.age };
+    });
+    paintSantaTrail(ctx, points, scene.santaNow ?? now);
+  }
+
   private drawTrails(ctx: CanvasRenderingContext2D, scene: RadarScene, z: number, pxPerWorld: number): void {
     if (!scene.trails.length) return;
     ctx.save();
@@ -904,7 +951,7 @@ export class RadarView {
       const flashOn = emergency && (scene.capture || Math.floor(now / 500) % 2 === 0);
       if (selected) {
         ctx.beginPath();
-        ctx.arc(0, 0, 16, 0, Math.PI * 2);
+        ctx.arc(0, 0, isSanta(aircraft) ? 34 : 16, 0, Math.PI * 2);
         ctx.strokeStyle = "rgba(232, 162, 58, 0.95)";
         ctx.lineWidth = 1.5;
         ctx.stroke();
@@ -915,19 +962,23 @@ export class RadarView {
         ctx.lineWidth = 1.4;
         ctx.stroke();
       }
-      paintAircraftIconFast(
-        ctx,
-        aircraft.kind ?? "unknown",
-        scene.iconSet,
-        {
-          fill: flashOn ? "#e10600" : "#ffffff",
-          military: Boolean(aircraft.military) && !emergency,
-          emergency: flashOn,
-          mark: aircraft.mark as MaverickMark | undefined,
-          rotorRad: rotorAngle(now, Boolean(aircraft.ground)),
-        },
-        track - scene.mapUpDeg,
-      );
+      if (isSanta(aircraft)) {
+        // Drawn again after labels so the 60 px sleigh stays visible.
+      } else {
+        paintAircraftIconFast(
+          ctx,
+          aircraft.kind ?? "unknown",
+          scene.iconSet,
+          {
+            fill: flashOn ? "#e10600" : "#ffffff",
+            military: Boolean(aircraft.military) && !emergency,
+            emergency: flashOn,
+            mark: aircraft.mark as MaverickMark | undefined,
+            rotorRad: rotorAngle(now, Boolean(aircraft.ground)),
+          },
+          track - scene.mapUpDeg,
+        );
+      }
       ctx.restore();
     }
   }
@@ -1195,15 +1246,16 @@ export class RadarView {
       const stale = (aircraft.seenSec ?? 0) > 25;
       // 1.0.13: the map box shows only the tail number (registration, else
       // callsign, else hex). Flight data lives on the detail card.
-      const ident = mapLabelIdent(aircraft);
-      const boxW = this.labelWidth(ctx, ident);
+      const ident = isSanta(aircraft) ? santaMapIdent(aircraft.altFt, scene.units) : mapLabelIdent(aircraft);
+      const boxW = isSanta(aircraft) ? this.santaLabelWidth(ctx, ident) : this.labelWidth(ctx, ident);
       const boxH = 20;
+      const labelH = isSanta(aircraft) ? 34 : boxH;
       drafts.push({
         id: aircraft.id,
         x: screen.x,
         y: screen.y,
         w: boxW,
-        h: boxH,
+        h: labelH,
         selected,
         emergency: Boolean(aircraft.emergency),
         distNm,
@@ -1242,6 +1294,13 @@ export class RadarView {
       }
       shownNow.set(draft.id, { ox, oy });
       const box = { x: draft.x + ox, y: draft.y + oy, w: result.box.w, h: result.box.h };
+      if (draft.id === "santa1") {
+        const pad = 54;
+        if (box.x < draft.x + pad && box.x + box.w > draft.x - pad && box.y < draft.y + 22 && box.y + box.h > draft.y - 22) {
+          if (box.x + box.w / 2 >= draft.x) box.x = draft.x + pad;
+          else box.x = draft.x - pad - box.w;
+        }
+      }
       ctx.save();
       if (result.leader) {
         const tip = leaderAnchor(draft.x, draft.y, box);
@@ -1255,11 +1314,17 @@ export class RadarView {
       ctx.globalAlpha = draft.stale ? 0.45 : 1;
       // 1.0.24: the box is painted once into a small picture and stamped on
       // whole pixels, so the text stays sharp and costs one copy per frame.
-      const sprite = this.labelSprite(draft.ident, box.w, box.h, draft.selected, draft.emergency);
-      if (sprite) {
-        ctx.drawImage(sprite, Math.round(box.x) - 1, Math.round(box.y) - 1, box.w + 2, box.h + 2);
+      if (draft.id === "santa1") {
+        const title = santaListName();
+        const altitude = draft.ident.slice(title.length).trim();
+        paintSantaLabel(ctx, Math.round(box.x), Math.round(box.y), box.w, box.h, title, altitude, draft.selected);
       } else {
-        paintLabelBox(ctx, Math.round(box.x), Math.round(box.y), box.w, box.h, draft.ident, draft.selected, draft.emergency);
+        const sprite = this.labelSprite(draft.ident, box.w, box.h, draft.selected, draft.emergency);
+        if (sprite) {
+          ctx.drawImage(sprite, Math.round(box.x) - 1, Math.round(box.y) - 1, box.w + 2, box.h + 2);
+        } else {
+          paintLabelBox(ctx, Math.round(box.x), Math.round(box.y), box.w, box.h, draft.ident, draft.selected, draft.emergency);
+        }
       }
       ctx.restore();
       this.labelHits.push({ id: draft.id, box });
@@ -1271,6 +1336,14 @@ export class RadarView {
   private labelShown = new Map<string, { ox: number; oy: number }>();
   private labelGlideAt = 0;
   private labelSprites = new Map<string, HTMLCanvasElement | null>();
+
+  private santaLabelWidth(ctx: CanvasRenderingContext2D, ident: string): number {
+    ctx.save();
+    ctx.font = '600 11px "IBM Plex Sans", sans-serif';
+    const w = Math.min(168, Math.max(108, Math.ceil(ctx.measureText(ident).width) + 16));
+    ctx.restore();
+    return w;
+  }
 
   private labelWidth(ctx: CanvasRenderingContext2D, ident: string): number {
     let w = this.labelWidths.get(ident);

@@ -49,6 +49,9 @@
     "enabled": false,
     "minutes": 5
   },
+  "santa": {
+    "enabled": true
+  },
   "tfr": {
     "enabled": true
   },

@@ -76,6 +76,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Active FAA Temporary Flight Restrictions drawn on the map (on by default).
     "tfr": {"enabled": True},
     "trails": {"enabled": False, "minutes": 5},
+    # Christmas Eve Santa sleigh. On by default so an update enables it.
+    "santa": {"enabled": True},
     "night": {"mode": "off", "fromHour": 22, "toHour": 6, "from": "2200", "to": "0600", "brightness": 25, "loc": "zip", "zip": "", "lat": None, "lon": None},
     "icons": "maverick",
     "updates": {
@@ -734,6 +736,13 @@ def sanitize_config(payload: Any) -> tuple[dict[str, Any], list[str]]:
             cfg["alerts"][key] = bool(alerts.get(key, False))
     else:
         errors.append("Alert settings must be an object.")
+
+    if "santa" in payload:
+        santa = payload.get("santa")
+        if not isinstance(santa, dict):
+            errors.append("Santa settings must be an object.")
+        else:
+            cfg["santa"]["enabled"] = bool(santa.get("enabled", True))
 
     trails = payload.get("trails", {})
     if isinstance(trails, dict):

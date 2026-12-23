@@ -109,6 +109,14 @@ The screen stays centered there; it cannot be panned on the display.
 2. Turn on **Watched Aircraft**, **Military Aircraft**, **Emergency (7500, 7600, 7700)**, or **Chime (if available)**.
 3. Tap **SAVE ALERTS**.
 
+### SANTA
+
+1. Open **SANTA**.
+2. Leave **Santa sleigh on Christmas Eve** on, or turn it off.
+3. Tap **SAVE SANTA**.
+
+Santa appears only on December 24 local time, in visits of about 30 minutes, and stops at midnight. The setting is on unless you turn it off.
+
 ### TRAILS
 
 1. Open **TRAILS**.
