@@ -23,7 +23,6 @@ const SANTA_TRAIL_GAP_PX = 9;
 const SANTA_TRAIL_MAX_STARS = 14;
 export const VISIT_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const PATH_CYCLE_MS = 42_000;
 const PATH_RADIUS = 0.58;
 
 export interface SantaVisit {
@@ -135,16 +134,20 @@ export function santaShouldShow(
   return visitActiveAt(santaClock(preview, wall));
 }
 
-function waypoint(year: number, index: number): { east: number; north: number } {
-  const rand = mulberry32((year * 10007 + index * 9176 + 19) >>> 0);
-  const angle = rand() * Math.PI * 2;
-  const radius = PATH_RADIUS * (0.28 + rand() * 0.72);
-  return { east: Math.cos(angle) * radius, north: Math.sin(angle) * radius };
-}
-
-function smootherstep(t: number): number {
-  const x = Math.max(0, Math.min(1, t));
-  return x * x * x * (x * (x * 6 - 15) + 10);
+/** Continuous orbit with a slow radius wobble. Turning rate stays bounded. */
+function orbitalPose(year: number, tMs: number): { east: number; north: number; vx: number; vy: number } {
+  const spin = tMs / 1000;
+  const phase = year * 0.37;
+  const omega = 0.092;
+  const wobble = 0.034;
+  const angle = phase + spin * omega;
+  const radius = PATH_RADIUS * (0.64 + 0.16 * Math.sin(spin * wobble + phase));
+  const dRadius = PATH_RADIUS * 0.16 * wobble * Math.cos(spin * wobble + phase);
+  const east = Math.cos(angle) * radius;
+  const north = Math.sin(angle) * radius;
+  const vx = -Math.sin(angle) * radius * omega + Math.cos(angle) * dRadius;
+  const vy = Math.cos(angle) * radius * omega + Math.sin(angle) * dRadius;
+  return { east, north, vx, vy };
 }
 
 function clampAlt(ft: number): number {
@@ -157,20 +160,11 @@ export function santaPoseAt(when: Date, previewFacingLeft: boolean | null = null
   const t = isChristmasEveLocal(when) || previewFacingLeft != null
     ? (previewFacingLeft != null ? 12 * 60 * 60 * 1000 + when.getMilliseconds() : msSinceLocalMidnight(when))
     : msSinceLocalMidnight(when);
-  const cycle = PATH_CYCLE_MS;
-  const index = Math.floor(t / cycle);
-  const u = smootherstep((t % cycle) / cycle);
-  const a = waypoint(year, index);
-  const b = waypoint(year, index + 1);
-  let east = a.east + (b.east - a.east) * u;
-  let north = a.north + (b.north - a.north) * u;
-  const dist = Math.hypot(east, north);
-  if (dist > PATH_RADIUS) {
-    east *= PATH_RADIUS / dist;
-    north *= PATH_RADIUS / dist;
-  }
-  let vx = b.east - a.east;
-  let vy = b.north - a.north;
+  const orbit = orbitalPose(year, t);
+  let east = orbit.east;
+  let north = orbit.north;
+  let vx = orbit.vx;
+  let vy = orbit.vy;
   if (previewFacingLeft === true) {
     east = -0.22;
     north = 0.20;
@@ -270,12 +264,23 @@ export function santaFlightTrail(
   const newestFirst: SantaTrailSample[] = [];
   let lastEast = headPose.east;
   let lastNorth = headPose.north;
+  const noseEast = headPose.vx;
+  const noseNorth = -headPose.vy;
+  let sawBehind = false;
   // Walk backward along the real path. Distance from the sleigh is not
   // monotonic on a curved Christmas Eve track, so a binary search can stop short.
   for (let back = SANTA_TRAIL_STEP_MS; back <= SANTA_TRAIL_LOOKBACK_MS; back += SANTA_TRAIL_STEP_MS) {
     const pose = santaPoseAt(new Date(when.getTime() - back), previewFacingLeft);
-    const distPx = Math.hypot(pose.east - headPose.east, pose.north - headPose.north) * reach;
+    const dEast = pose.east - headPose.east;
+    const dNorth = pose.north - headPose.north;
+    const distPx = Math.hypot(dEast, dNorth) * reach;
+    // Keep stars on the sleigh side. A point ahead of the reindeer is never drawn.
+    if (dEast * noseEast + dNorth * noseNorth >= 0) {
+      if (sawBehind) break;
+      continue;
+    }
     if (distPx < SANTA_CLEAR_PX + 4) continue;
+    sawBehind = true;
     const gapPx = Math.hypot(pose.east - lastEast, pose.north - lastNorth) * reach;
     if (newestFirst.length && gapPx < SANTA_TRAIL_GAP_PX) continue;
     const sample = santaAircraft(pose, home, rangeNm);

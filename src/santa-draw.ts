@@ -100,11 +100,11 @@ export function paintSantaTrail(
     // Larger stars: about 13 px near the sleigh, about 9 px at the tail.
     const starSize = 8.5 + 5 * fade;
     const starR = starSize / 2;
-    // Halo without canvas shadowBlur: software kiosk drawing stays cheap.
-    ctx.globalAlpha = Math.min(1, alpha * 0.38);
+    // Soft halo, small enough that the 4-point star stays crisp on the LCD.
+    ctx.globalAlpha = Math.min(1, alpha * 0.28);
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.arc(point.x, point.y, starR * 1.85, 0, Math.PI * 2);
+    ctx.arc(point.x, point.y, starR * 1.4, 0, Math.PI * 2);
     ctx.fill();
     ctx.globalAlpha = alpha;
     ctx.fillStyle = color;

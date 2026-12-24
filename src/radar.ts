@@ -919,9 +919,15 @@ export class RadarView {
     if (!trail || trail.length < 2) return;
     const santa = scene.aircraft.find((item) => isSanta(item));
     let head: { x: number; y: number } | null = null;
+    let noseX = 1;
+    let noseY = 0;
     if (santa) {
       const { dx, dy } = this.worldDelta(santa.lat, santa.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
       head = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
+      const motion = this.santaScreenMotion(scene, santa, z, pxPerWorld, cx, cy, head);
+      const speed = Math.hypot(motion.dx, motion.dy) || 1;
+      noseX = motion.dx / speed;
+      noseY = motion.dy / speed;
     }
     // Keep stars behind the sleigh. The icon is 95 px long, so anything inside
     // that footprint would sit on the silhouette, runners, or reindeer.
@@ -932,7 +938,13 @@ export class RadarView {
         const spot = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
         return { x: spot.x, y: spot.y, age: point.age };
       })
-      .filter((point) => !head || Math.hypot(point.x - head.x, point.y - head.y) >= clearPx);
+      .filter((point) => {
+        if (!head) return true;
+        const dx = point.x - head.x;
+        const dy = point.y - head.y;
+        if (Math.hypot(dx, dy) < clearPx) return false;
+        return dx * noseX + dy * noseY < 0;
+      });
     paintSantaTrail(ctx, points, scene.santaNow ?? now);
   }
 

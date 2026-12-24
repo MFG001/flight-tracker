@@ -139,6 +139,8 @@ console.log(JSON.stringify({
   rightVx: right.vx,
   liveTrail: liveTrailReport(),
   recordedTrail: recordedTrailReport(),
+  path: pathReport(),
+  trailBehind: trailBehindReport(),
   axes: {
     NE: santaIconAxes(1, -1),
     SE: santaIconAxes(1, 1),
@@ -170,6 +172,62 @@ function liveTrailReport() {
     clearPx: SANTA_CLEAR_PX,
     trailPx: SANTA_TRAIL_PX,
   };
+}
+
+function pathReport() {
+  const visit = visits[0];
+  let minSpeed = Infinity;
+  let maxTurn = 0;
+  let reverse = 0;
+  let prev = santaPoseAt(new Date(2026, 11, 24, 0, 0, 0, visit.startMs + 2000));
+  for (let ms = visit.startMs + 3000; ms < visit.endMs - 1000; ms += 500) {
+    const pose = santaPoseAt(new Date(2026, 11, 24, 0, 0, 0, ms));
+    const speed = Math.hypot(pose.vx, pose.vy);
+    if (speed < minSpeed) minSpeed = speed;
+    const prevSpeed = Math.hypot(prev.vx, prev.vy) || 1;
+    const dot = (pose.vx * prev.vx + pose.vy * prev.vy) / (speed * prevSpeed || 1);
+    const turn = Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
+    if (turn > maxTurn) maxTurn = turn;
+    if (dot < 0) reverse += 1;
+    prev = pose;
+  }
+  return { minSpeed, maxTurn, reverse };
+}
+
+function trailBehindReport() {
+  const home = { name: "KJFK", lat: 40.64, lon: -73.78 };
+  const rangeNm = 20;
+  const ringPx = 296;
+  const visit = visits[0];
+  const found = { NE: null, SE: null, SW: null, NW: null };
+  for (let ms = visit.startMs + 4000; ms < visit.endMs - 4000; ms += 400) {
+    const when = new Date(2026, 11, 24, 0, 0, 0, ms);
+    const pose = santaPoseAt(when);
+    const dx = pose.vx;
+    const dy = pose.vy;
+    let quad = null;
+    if (dx > 0.02 && dy < -0.02) quad = "NE";
+    else if (dx > 0.02 && dy > 0.02) quad = "SE";
+    else if (dx < -0.02 && dy > 0.02) quad = "SW";
+    else if (dx < -0.02 && dy < -0.02) quad = "NW";
+    if (!quad || found[quad]) continue;
+    const trail = santaFlightTrail(when, home, rangeNm, ringPx, null);
+    const head = santaAircraft(pose, home, rangeNm);
+    const noseEast = pose.vx;
+    const noseNorth = -pose.vy;
+    const dots = trail.map((point) => {
+      const east = (point.lon - head.lon) * Math.cos(head.lat * Math.PI / 180);
+      const north = point.lat - head.lat;
+      return east * noseEast + north * noseNorth;
+    });
+    found[quad] = {
+      count: trail.length,
+      maxDot: dots.length ? Math.max(...dots) : 0,
+      allBehind: dots.length > 0 && dots.every((dot) => dot < 0),
+    };
+    if (found.NE && found.SE && found.SW && found.NW) break;
+  }
+  return found;
 }
 
 function recordedTrailReport() {
@@ -289,7 +347,8 @@ await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].tex
         self.assertNotIn("config.trails", trail_fn)
         draw = (ROOT / "src/santa-draw.ts").read_text(encoding="utf-8")
         self.assertIn("starSize = 8.5 + 5 * fade", draw)
-        self.assertIn("starR * 1.85", draw)
+        self.assertIn("starR * 1.4", draw)
+        self.assertIn("alpha * 0.28", draw)
         self.assertIn("lineWidth = 1.5", draw)
         self.assertIn("Math.max(0.42, 1 - point.age * 0.58)", draw)
 
@@ -311,6 +370,28 @@ await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].tex
         draw = (ROOT / "src/santa-draw.ts").read_text(encoding="utf-8")
         self.assertIn("ctx.rotate(rotation)", draw)
         self.assertIn("if (facingLeft) ctx.scale(-1, 1)", draw)
+
+    def test_path_keeps_moving_without_reversing(self) -> None:
+        path = self.data["path"]
+        self.assertGreater(path["minSpeed"], 0.002)
+        self.assertLess(path["maxTurn"], 80)
+        self.assertEqual(path["reverse"], 0)
+        santa = (ROOT / "src/santa.ts").read_text(encoding="utf-8")
+        self.assertIn("orbitalPose", santa)
+        self.assertNotIn("smootherstep", santa)
+
+    def test_trail_stays_behind_the_sleigh_in_all_four_quadrants(self) -> None:
+        behind = self.data["trailBehind"]
+        for name in ("NE", "SE", "SW", "NW"):
+            row = behind[name]
+            self.assertIsNotNone(row, name)
+            self.assertGreaterEqual(row["count"], 6, name)
+            self.assertTrue(row["allBehind"], name)
+            self.assertLess(row["maxDot"], 0, name)
+        radar = (ROOT / "src/radar.ts").read_text(encoding="utf-8")
+        self.assertIn("dx * noseX + dy * noseY < 0", radar)
+        santa = (ROOT / "src/santa.ts").read_text(encoding="utf-8")
+        self.assertIn("dEast * noseEast + dNorth * noseNorth >= 0", santa)
 
 
 class SantaConfigTests(unittest.TestCase):
