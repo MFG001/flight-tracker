@@ -13,14 +13,22 @@ export const SANTA_GS_MIN_KT = 380;
 export const SANTA_GS_MAX_KT = 620;
 /** 95 px long (~95×30), keeping the approved sleigh aspect ratio. */
 export const SANTA_ICON_LENGTH_PX = 95;
-/** Half the sleigh length, plus a small gap so the trail and label clear the runners. */
+/** Half the sleigh length, plus a small gap so the label clears the runners. */
 export const SANTA_CLEAR_PX = Math.ceil(SANTA_ICON_LENGTH_PX / 2) + 6;
+/**
+ * Rear runner of santa-sleigh.svg at 95 px wide sits about 24.4 px behind
+ * the icon center. Near the sleigh a star reaches about 7 px from its center,
+ * so the star center starts 3 px past the runner plus that radius.
+ */
+export const SANTA_REAR_PX = 25;
+export const SANTA_STAR_RADIUS_PX = 7;
+export const SANTA_TRAIL_START_PX = SANTA_REAR_PX + SANTA_STAR_RADIUS_PX + 3;
 /** How far the sparkling trail reaches behind the sleigh, in screen pixels. */
 export const SANTA_TRAIL_PX = 138;
-const SANTA_TRAIL_STEP_MS = 400;
+const SANTA_TRAIL_STEP_MS = 80;
 const SANTA_TRAIL_LOOKBACK_MS = 10 * 60 * 1000;
-const SANTA_TRAIL_GAP_PX = 9;
-const SANTA_TRAIL_MAX_STARS = 14;
+const SANTA_TRAIL_GAP_PX = 6;
+const SANTA_TRAIL_MAX_STARS = 16;
 export const VISIT_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PATH_RADIUS = 0.58;
@@ -279,7 +287,7 @@ export function santaFlightTrail(
       if (sawBehind) break;
       continue;
     }
-    if (distPx < SANTA_CLEAR_PX + 4) continue;
+    if (distPx < SANTA_TRAIL_START_PX) continue;
     sawBehind = true;
     const gapPx = Math.hypot(pose.east - lastEast, pose.north - lastNorth) * reach;
     if (newestFirst.length && gapPx < SANTA_TRAIL_GAP_PX) continue;

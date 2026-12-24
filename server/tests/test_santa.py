@@ -20,6 +20,7 @@ import {
   SANTA_ALT_MIN_FT,
   SANTA_CALLSIGN,
   SANTA_CLEAR_PX,
+  SANTA_TRAIL_START_PX,
   SANTA_DEST,
   SANTA_GS_MAX_KT,
   SANTA_GS_MIN_KT,
@@ -170,6 +171,7 @@ function liveTrailReport() {
     minPx: distances.length ? Math.min(...distances) : 0,
     maxPx: distances.length ? Math.max(...distances) : 0,
     clearPx: SANTA_CLEAR_PX,
+    trailStartPx: SANTA_TRAIL_START_PX,
     trailPx: SANTA_TRAIL_PX,
   };
 }
@@ -334,8 +336,10 @@ await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].tex
         self.assertFalse(live["previewForce"])
         self.assertFalse(live["trailsEnabled"])
         self.assertGreaterEqual(live["count"], 8)
-        self.assertGreaterEqual(live["minPx"], live["clearPx"])
+        self.assertGreaterEqual(live["minPx"], live["trailStartPx"] - 1)
+        self.assertLessEqual(live["minPx"], live["trailStartPx"] + 6)
         self.assertGreaterEqual(live["maxPx"], live["trailPx"] * 0.7)
+        self.assertEqual(live["trailStartPx"], 35)
         recorded = self.data["recordedTrail"]
         self.assertTrue(recorded["moved"])
         self.assertGreater(recorded["count"], 2)
@@ -392,6 +396,9 @@ await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].tex
         self.assertIn("dx * noseX + dy * noseY < 0", radar)
         santa = (ROOT / "src/santa.ts").read_text(encoding="utf-8")
         self.assertIn("dEast * noseEast + dNorth * noseNorth >= 0", santa)
+        self.assertIn("SANTA_TRAIL_START_PX", santa)
+        self.assertIn("SANTA_TRAIL_START_PX", radar)
+        self.assertIn("distPx < SANTA_TRAIL_START_PX", santa)
 
 
 class SantaConfigTests(unittest.TestCase):

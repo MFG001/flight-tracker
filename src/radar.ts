@@ -3,7 +3,7 @@ import { bearingDeg, chooseZoom, haversineNm, NM_TO_M, project } from "./geo";
 import { mapLabelIdent } from "./format";
 import { leaderAnchor, placeLabels, type Box, type LabelMemory } from "./labelplace";
 import { paintAircraftIconFast, rotorAngle, type IconSetId, type MaverickMark } from "./icons";
-import { isSanta, SANTA_CALLSIGN, SANTA_CLEAR_PX, SANTA_ICON_LENGTH_PX, santaIconOrientation } from "./santa";
+import { isSanta, SANTA_CALLSIGN, SANTA_CLEAR_PX, SANTA_ICON_LENGTH_PX, SANTA_TRAIL_START_PX, santaIconOrientation } from "./santa";
 import { paintSantaIcon, paintSantaTrail } from "./santa-draw";
 import { formatRing, ringDistances, ringLabelMask } from "./rings";
 import type { Aircraft, BackgroundId, TileRequest, Units } from "./types";
@@ -929,9 +929,8 @@ export class RadarView {
       noseX = motion.dx / speed;
       noseY = motion.dy / speed;
     }
-    // Keep stars behind the sleigh. The icon is 95 px long, so anything inside
-    // that footprint would sit on the silhouette, runners, or reindeer.
-    const clearPx = SANTA_CLEAR_PX;
+    // First star sits just behind the rear runner, not half an icon-length back.
+    const clearPx = SANTA_TRAIL_START_PX;
     const points = trail
       .map((point) => {
         const { dx, dy } = this.worldDelta(point.lat, point.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
