@@ -45,11 +45,17 @@ export function santaIconReady(): boolean {
 }
 
 /** Paint the sleigh upright. Faces right by default; flying left mirrors it. */
-export function paintSantaIcon(ctx: CanvasRenderingContext2D, facingLeft: boolean, lengthPx = SANTA_ICON_LENGTH_PX): void {
+export function paintSantaIcon(
+  ctx: CanvasRenderingContext2D,
+  facingLeft: boolean,
+  lengthPx = SANTA_ICON_LENGTH_PX,
+  rotation = 0,
+): void {
   preloadSantaIcon();
   const width = lengthPx;
   const height = lengthPx * (300 / 965);
   ctx.save();
+  ctx.rotate(rotation);
   if (facingLeft) ctx.scale(-1, 1);
   if (iconReady && icon && !iconFailed) {
     ctx.drawImage(icon, -width / 2, -height / 2, width, height);
@@ -81,30 +87,40 @@ export function paintSantaTrail(
 ): void {
   if (points.length < 2) return;
   ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
   for (let i = 0; i < points.length; i += 1) {
     const point = points[i];
-    const fade = Math.max(0, 1 - point.age);
+    // Slow the fade so the tail stays bright on the 4-inch round LCD.
+    const fade = Math.max(0.42, 1 - point.age * 0.58);
     if (fade <= 0.04) continue;
-    const twinkle = 0.62 + 0.38 * Math.sin(now / 180 + i * 1.7);
-    const alpha = fade * twinkle;
+    const twinkle = 0.9 + 0.1 * Math.sin(now / 180 + i * 1.7);
+    const alpha = Math.min(1, fade * twinkle);
     const color = TRAIL_COLORS[i % TRAIL_COLORS.length];
-    // Full star size tapers from about 6 px near the sleigh to about 3 px at the tail.
-    const starSize = 3 + 3 * fade;
+    // Larger stars: about 13 px near the sleigh, about 9 px at the tail.
+    const starSize = 8.5 + 5 * fade;
     const starR = starSize / 2;
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 1.6;
+    // Halo without canvas shadowBlur: software kiosk drawing stays cheap.
+    ctx.globalAlpha = Math.min(1, alpha * 0.38);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, starR * 1.85, 0, Math.PI * 2);
+    ctx.fill();
     ctx.globalAlpha = alpha;
     ctx.fillStyle = color;
     starPath(ctx, point.x, point.y, starR);
     ctx.fill();
-    ctx.shadowBlur = 0;
-    const dust = 2 + Math.round(3 * fade);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = color === WHITE ? WHITE : color;
+    ctx.globalAlpha = Math.min(1, alpha + 0.08);
+    ctx.stroke();
+    const dust = 2 + Math.round(2 * fade);
     for (let d = 0; d < dust; d += 1) {
       const seed = (i * 17 + d * 31) % 97;
       const ox = ((seed * 13) % 9) - 4;
       const oy = ((seed * 7) % 7) - 3;
-      const dustR = 0.5 + ((seed % 4) * 0.25);
-      ctx.globalAlpha = alpha * (0.4 + ((seed % 5) / 12));
+      const dustR = 1.0 + ((seed % 4) * 0.35);
+      ctx.globalAlpha = Math.min(1, alpha * (0.75 + ((seed % 5) / 14)));
       ctx.fillStyle = TRAIL_COLORS[(i + d) % TRAIL_COLORS.length];
       ctx.beginPath();
       ctx.arc(point.x + ox * (0.45 + 0.55 * fade), point.y + oy * (0.45 + 0.55 * fade), dustR, 0, Math.PI * 2);

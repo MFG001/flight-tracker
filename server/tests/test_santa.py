@@ -19,18 +19,26 @@ import {
   SANTA_ALT_MAX_FT,
   SANTA_ALT_MIN_FT,
   SANTA_CALLSIGN,
+  SANTA_CLEAR_PX,
+  SANTA_DEST,
   SANTA_GS_MAX_KT,
   SANTA_GS_MIN_KT,
+  SANTA_OWNER,
+  SANTA_TRAIL_PX,
   SANTA_TYPE,
   christmasEveVisits,
   isChristmasEveLocal,
   parseSantaPreview,
+  recordSantaTrail,
   santaAircraft,
+  santaFlightTrail,
+  santaIconAxes,
   santaPoseAt,
   santaShouldShow,
   visitActiveAt,
 } from "./src/santa.ts";
 import { formatOwner } from "./src/format.ts";
+import { haversineNm } from "./src/geo.ts";
 
 const window = {
   dec23_0000: isChristmasEveLocal(new Date(2026, 11, 23, 0, 0, 0)),
@@ -106,9 +114,12 @@ console.log(JSON.stringify({
   SANTA_GS_MAX_KT,
   SANTA_CALLSIGN,
   SANTA_TYPE,
+  SANTA_OWNER,
+  SANTA_DEST,
   sampleCallsign: sample.callsign,
   sampleType: sample.typeCode,
   sampleOwner: sample.owner,
+  sampleDest: sample.destination,
   formattedOwner: formatOwner(sample.owner),
   sampleSpeed: sample.gsKt,
   onEve,
@@ -126,7 +137,52 @@ console.log(JSON.stringify({
   rightFacing: right.facingLeft,
   leftVx: left.vx,
   rightVx: right.vx,
+  liveTrail: liveTrailReport(),
+  recordedTrail: recordedTrailReport(),
+  axes: {
+    NE: santaIconAxes(1, -1),
+    SE: santaIconAxes(1, 1),
+    SW: santaIconAxes(-1, 1),
+    NW: santaIconAxes(-1, -1),
+    right: santaIconAxes(2, 0),
+    left: santaIconAxes(-2, 0),
+  },
 }));
+
+function liveTrailReport() {
+  const when = firstActive();
+  const home = { name: "KJFK", lat: 40.64, lon: -73.78 };
+  const rangeNm = 20;
+  const ringPx = 296;
+  const preview = parseSantaPreview("");
+  const show = santaShouldShow({ santa: { enabled: true }, trails: { enabled: false } }, preview, when);
+  const trail = santaFlightTrail(when, home, rangeNm, ringPx, preview.facingLeft);
+  const head = santaAircraft(santaPoseAt(when, preview.facingLeft), home, rangeNm);
+  const pxPerNm = ringPx / rangeNm;
+  const distances = trail.map((point) => haversineNm(head.lat, head.lon, point.lat, point.lon) * pxPerNm);
+  return {
+    show,
+    previewForce: preview.force,
+    trailsEnabled: false,
+    count: trail.length,
+    minPx: distances.length ? Math.min(...distances) : 0,
+    maxPx: distances.length ? Math.max(...distances) : 0,
+    clearPx: SANTA_CLEAR_PX,
+    trailPx: SANTA_TRAIL_PX,
+  };
+}
+
+function recordedTrailReport() {
+  const home = { name: "KJFK", lat: 40.64, lon: -73.78 };
+  let points = [];
+  const start = firstActive();
+  for (let i = 0; i < 40; i += 1) {
+    const when = new Date(start.getTime() + i * 250);
+    const ac = santaAircraft(santaPoseAt(when), home, 20);
+    points = recordSantaTrail(points, ac.lat, ac.lon, 1000 + i * 250, 120000);
+  }
+  return { count: points.length, moved: points.length > 2 };
+}
 """
 
 
@@ -189,10 +245,15 @@ await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].tex
         self.assertEqual(self.data["SANTA_CALLSIGN"], "RED1")
         self.assertEqual(self.data["sampleCallsign"], "RED1")
         self.assertEqual(self.data["sampleType"], "SLEIGH")
-        self.assertEqual(self.data["sampleOwner"], "SLEIGH")
-        self.assertEqual(self.data["formattedOwner"], "SLEIGH")
+        self.assertEqual(self.data["SANTA_OWNER"], "Santa")
+        self.assertEqual(self.data["sampleOwner"], "Santa")
+        self.assertEqual(self.data["formattedOwner"], "Santa")
+        self.assertEqual(self.data["SANTA_DEST"], "North Pole")
+        self.assertEqual(self.data["sampleDest"], "North Pole")
         main = (ROOT / "src/main.ts").read_text(encoding="utf-8")
         self.assertIn('["OWNER", formatOwner(item.owner), "wide"]', main)
+        self.assertIn('item.destination || "North Pole"', main)
+        self.assertIn('["DEST", destination, "wide"]', main)
         self.assertGreaterEqual(self.data["speedMin"], self.data["SANTA_GS_MIN_KT"])
         self.assertLessEqual(self.data["speedMax"], self.data["SANTA_GS_MAX_KT"])
         self.assertGreater(self.data["speedMax"] - self.data["speedMin"], 40)
@@ -208,6 +269,48 @@ await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].tex
         self.assertFalse(self.data["rightFacing"])
         self.assertLess(self.data["leftVx"], 0)
         self.assertGreater(self.data["rightVx"], 0)
+
+    def test_live_dec24_trail_shows_when_normal_trails_are_off(self) -> None:
+        live = self.data["liveTrail"]
+        self.assertTrue(live["show"])
+        self.assertFalse(live["previewForce"])
+        self.assertFalse(live["trailsEnabled"])
+        self.assertGreaterEqual(live["count"], 8)
+        self.assertGreaterEqual(live["minPx"], live["clearPx"])
+        self.assertGreaterEqual(live["maxPx"], live["trailPx"] * 0.7)
+        recorded = self.data["recordedTrail"]
+        self.assertTrue(recorded["moved"])
+        self.assertGreater(recorded["count"], 2)
+        main = (ROOT / "src/main.ts").read_text(encoding="utf-8")
+        self.assertIn("santaFlightTrail", main)
+        self.assertIn("Record even when normal aircraft trails are off", main)
+        self.assertNotIn("if (!config.trails?.enabled) {\n    santaTrail", main)
+        trail_fn = main[main.index("function santaTrailPoints"):main.index("function santaPrevPosition")]
+        self.assertNotIn("config.trails", trail_fn)
+        draw = (ROOT / "src/santa-draw.ts").read_text(encoding="utf-8")
+        self.assertIn("starSize = 8.5 + 5 * fade", draw)
+        self.assertIn("starR * 1.85", draw)
+        self.assertIn("lineWidth = 1.5", draw)
+        self.assertIn("Math.max(0.42, 1 - point.age * 0.58)", draw)
+
+    def test_icon_keeps_reindeer_in_front_and_santa_upright(self) -> None:
+        axes = self.data["axes"]
+        for name, dx, dy in (("NE", 1, -1), ("SE", 1, 1), ("SW", -1, 1), ("NW", -1, -1), ("right", 2, 0), ("left", -2, 0)):
+            row = axes[name]
+            speed = (dx * dx + dy * dy) ** 0.5
+            self.assertAlmostEqual(row["nose"]["x"], dx / speed, places=5, msg=name)
+            self.assertAlmostEqual(row["nose"]["y"], dy / speed, places=5, msg=name)
+            self.assertAlmostEqual(row["sleigh"]["x"], -dx / speed, places=5, msg=name)
+            self.assertAlmostEqual(row["sleigh"]["y"], -dy / speed, places=5, msg=name)
+            self.assertLessEqual(row["up"]["y"], 1e-9, msg=name)
+            self.assertEqual(row["facingLeft"], dx < 0, msg=name)
+        radar = (ROOT / "src/radar.ts").read_text(encoding="utf-8")
+        self.assertIn("santaScreenMotion", radar)
+        self.assertIn("santaIconOrientation(motion.dx, motion.dy)", radar)
+        self.assertIn("paintSantaIcon(ctx, orient.facingLeft, SANTA_ICON_LENGTH_PX, orient.rotation)", radar)
+        draw = (ROOT / "src/santa-draw.ts").read_text(encoding="utf-8")
+        self.assertIn("ctx.rotate(rotation)", draw)
+        self.assertIn("if (facingLeft) ctx.scale(-1, 1)", draw)
 
 
 class SantaConfigTests(unittest.TestCase):
@@ -247,8 +350,11 @@ class SantaConfigTests(unittest.TestCase):
         radar = (ROOT / "src/radar.ts").read_text(encoding="utf-8")
         self.assertIn("santaShouldShow", main)
         self.assertIn("santaTrailPoints", main)
+        self.assertIn("santaFlightTrail", main)
         self.assertIn("paintSantaIcon", radar)
         self.assertIn("paintSantaTrail", radar)
+        self.assertIn("santaPrevLat", main)
+        self.assertIn("santaIconOrientation", radar)
         santa = (ROOT / "src/santa.ts").read_text(encoding="utf-8")
         self.assertIn("SANTA_ICON_LENGTH_PX = 95", santa)
         self.assertIn('SANTA_CALLSIGN = "RED1"', santa)

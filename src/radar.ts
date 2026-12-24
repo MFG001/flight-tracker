@@ -3,7 +3,7 @@ import { bearingDeg, chooseZoom, haversineNm, NM_TO_M, project } from "./geo";
 import { mapLabelIdent } from "./format";
 import { leaderAnchor, placeLabels, type Box, type LabelMemory } from "./labelplace";
 import { paintAircraftIconFast, rotorAngle, type IconSetId, type MaverickMark } from "./icons";
-import { isSanta, SANTA_CALLSIGN, SANTA_CLEAR_PX, SANTA_ICON_LENGTH_PX } from "./santa";
+import { isSanta, SANTA_CALLSIGN, SANTA_CLEAR_PX, SANTA_ICON_LENGTH_PX, santaIconOrientation } from "./santa";
 import { paintSantaIcon, paintSantaTrail } from "./santa-draw";
 import { formatRing, ringDistances, ringLabelMask } from "./rings";
 import type { Aircraft, BackgroundId, TileRequest, Units } from "./types";
@@ -63,6 +63,8 @@ export interface RadarScene {
   /** Santa's sparkling trail, drawn even when normal aircraft trails are off. */
   santaTrail?: { lat: number; lon: number; age: number }[];
   santaFacingLeft?: boolean;
+  santaPrevLat?: number;
+  santaPrevLon?: number;
   santaNow?: number;
   iconSet: IconSetId;
   watchOn: boolean;
@@ -874,10 +876,34 @@ export class RadarView {
     const { dx, dy } = this.worldDelta(santa.lat, santa.lon, scene.centerLat, scene.centerLon, z, pxPerWorld);
     if (!Number.isFinite(dx) || Math.hypot(dx, dy) > this.outerRing) return;
     const spot = this.toScreen(dx, dy, scene.mapUpDeg, cx, cy);
+    const motion = this.santaScreenMotion(scene, santa, z, pxPerWorld, cx, cy, spot);
+    const orient = santaIconOrientation(motion.dx, motion.dy);
     ctx.save();
     ctx.translate(spot.x, spot.y);
-    paintSantaIcon(ctx, Boolean(scene.santaFacingLeft));
+    paintSantaIcon(ctx, orient.facingLeft, SANTA_ICON_LENGTH_PX, orient.rotation);
     ctx.restore();
+  }
+
+  /** Screen-space velocity after projection and map rotation. */
+  private santaScreenMotion(
+    scene: RadarScene,
+    santa: { lat: number; lon: number; track: number | null },
+    z: number,
+    pxPerWorld: number,
+    cx: number,
+    cy: number,
+    spot: { x: number; y: number },
+  ): { dx: number; dy: number } {
+    if (scene.santaPrevLat != null && scene.santaPrevLon != null) {
+      const prevDelta = this.worldDelta(scene.santaPrevLat, scene.santaPrevLon, scene.centerLat, scene.centerLon, z, pxPerWorld);
+      const prev = this.toScreen(prevDelta.dx, prevDelta.dy, scene.mapUpDeg, cx, cy);
+      const dx = spot.x - prev.x;
+      const dy = spot.y - prev.y;
+      if (Math.hypot(dx, dy) > 0.2) return { dx, dy };
+    }
+    const track = typeof santa.track === "number" && Number.isFinite(santa.track) ? santa.track : 90;
+    const rad = ((track - scene.mapUpDeg) * Math.PI) / 180;
+    return { dx: Math.sin(rad), dy: -Math.cos(rad) };
   }
 
   private drawSantaTrail(

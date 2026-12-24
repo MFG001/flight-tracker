@@ -76,6 +76,8 @@ export interface Aircraft {
   typeCode?: string | null;
   /** Registered owner/operator (adsb.fi ownOp, or the same field on a local readsb feed). */
   owner?: string | null;
+  /** Destination label when known. Santa uses North Pole; airline cards still look up the route. */
+  destination?: string | null;
   lat: number;
   lon: number;
   altFt: number | null;

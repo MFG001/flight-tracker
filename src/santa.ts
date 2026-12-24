@@ -5,6 +5,8 @@ import type { Aircraft, Home } from "./types";
 export const SANTA_ID = "santa1";
 export const SANTA_CALLSIGN = "RED1";
 export const SANTA_TYPE = "SLEIGH";
+export const SANTA_OWNER = "Santa";
+export const SANTA_DEST = "North Pole";
 export const SANTA_ALT_MIN_FT = 500;
 export const SANTA_ALT_MAX_FT = 45000;
 export const SANTA_GS_MIN_KT = 380;
@@ -13,6 +15,12 @@ export const SANTA_GS_MAX_KT = 620;
 export const SANTA_ICON_LENGTH_PX = 95;
 /** Half the sleigh length, plus a small gap so the trail and label clear the runners. */
 export const SANTA_CLEAR_PX = Math.ceil(SANTA_ICON_LENGTH_PX / 2) + 6;
+/** How far the sparkling trail reaches behind the sleigh, in screen pixels. */
+export const SANTA_TRAIL_PX = 138;
+const SANTA_TRAIL_STEP_MS = 400;
+const SANTA_TRAIL_LOOKBACK_MS = 10 * 60 * 1000;
+const SANTA_TRAIL_GAP_PX = 9;
+const SANTA_TRAIL_MAX_STARS = 14;
 export const VISIT_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PATH_CYCLE_MS = 42_000;
@@ -202,7 +210,8 @@ export function santaAircraft(pose: SantaPose, home: Home, rangeNm: number): Air
     callsign: SANTA_CALLSIGN,
     registration: null,
     typeCode: SANTA_TYPE,
-    owner: "SLEIGH",
+    owner: SANTA_OWNER,
+    destination: SANTA_DEST,
     lat: spot.lat,
     lon: spot.lon,
     altFt: pose.altFt,
@@ -236,4 +245,87 @@ export function recordSantaTrail(points: SantaTrailPoint[], lat: number, lon: nu
   const last = next[next.length - 1];
   if (!last || last.lat !== lat || last.lon !== lon) next.push({ t: now, lat, lon });
   return next;
+}
+
+export interface SantaTrailSample {
+  lat: number;
+  lon: number;
+  age: number;
+}
+
+/**
+ * Star trail along Santa's recent flight path. Live Christmas Eve motion is
+ * only a few pixels a second, so a short time window never clears the 95 px
+ * sleigh. Walk the pose backward until the trail is SANTA_TRAIL_PX long.
+ */
+export function santaFlightTrail(
+  when: Date,
+  home: Home,
+  rangeNm: number,
+  ringPx: number,
+  previewFacingLeft: boolean | null = null,
+): SantaTrailSample[] {
+  const headPose = santaPoseAt(when, previewFacingLeft);
+  const reach = Math.max(40, ringPx);
+  const newestFirst: SantaTrailSample[] = [];
+  let lastEast = headPose.east;
+  let lastNorth = headPose.north;
+  // Walk backward along the real path. Distance from the sleigh is not
+  // monotonic on a curved Christmas Eve track, so a binary search can stop short.
+  for (let back = SANTA_TRAIL_STEP_MS; back <= SANTA_TRAIL_LOOKBACK_MS; back += SANTA_TRAIL_STEP_MS) {
+    const pose = santaPoseAt(new Date(when.getTime() - back), previewFacingLeft);
+    const distPx = Math.hypot(pose.east - headPose.east, pose.north - headPose.north) * reach;
+    if (distPx < SANTA_CLEAR_PX + 4) continue;
+    const gapPx = Math.hypot(pose.east - lastEast, pose.north - lastNorth) * reach;
+    if (newestFirst.length && gapPx < SANTA_TRAIL_GAP_PX) continue;
+    const sample = santaAircraft(pose, home, rangeNm);
+    newestFirst.push({
+      lat: sample.lat,
+      lon: sample.lon,
+      age: Math.min(1, distPx / SANTA_TRAIL_PX),
+    });
+    lastEast = pose.east;
+    lastNorth = pose.north;
+    if (distPx >= SANTA_TRAIL_PX || newestFirst.length >= SANTA_TRAIL_MAX_STARS) break;
+  }
+  newestFirst.reverse();
+  return newestFirst;
+}
+
+export interface SantaIconOrientation {
+  facingLeft: boolean;
+  rotation: number;
+}
+
+/**
+ * Keep the sleigh upright and the reindeer in front of screen-space velocity.
+ * Base art faces right: +x is the nose, -x is the sleigh, -y is up.
+ */
+export function santaIconOrientation(dx: number, dy: number): SantaIconOrientation {
+  if (dx < 0) return { facingLeft: true, rotation: Math.atan2(-dy, -dx) };
+  const safeDx = dx === 0 && dy === 0 ? 1 : dx;
+  return { facingLeft: false, rotation: Math.atan2(dy, safeDx) };
+}
+
+/** Nose, sleigh, and up vectors after the icon transform, in screen space. */
+export function santaIconAxes(dx: number, dy: number): {
+  facingLeft: boolean;
+  rotation: number;
+  nose: { x: number; y: number };
+  sleigh: { x: number; y: number };
+  up: { x: number; y: number };
+} {
+  const orient = santaIconOrientation(dx, dy);
+  const c = Math.cos(orient.rotation);
+  const s = Math.sin(orient.rotation);
+  // Canvas applies the last transform first: scale(-1, 1) then rotate.
+  const noseLocalX = orient.facingLeft ? -1 : 1;
+  const sleighLocalX = orient.facingLeft ? 1 : -1;
+  return {
+    facingLeft: orient.facingLeft,
+    rotation: orient.rotation,
+    nose: { x: noseLocalX * c, y: noseLocalX * s },
+    sleigh: { x: sleighLocalX * c, y: sleighLocalX * s },
+    up: { x: s, y: -c },
+  };
 }

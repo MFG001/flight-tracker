@@ -31,6 +31,7 @@ import {
   recordSantaTrail,
   santaAircraft,
   SANTA_CALLSIGN,
+  santaFlightTrail,
   santaPoseAt,
   santaShouldShow,
   type SantaTrailPoint,
@@ -157,6 +158,9 @@ let nightLevel = 25;
 const trailHistory = new Map<string, TrailPoint[]>();
 const santaPreview = parseSantaPreview(location.search);
 let santaTrail: SantaTrailPoint[] = [];
+let santaTrailCache: { lat: number; lon: number; age: number }[] = [];
+let santaTrailCacheAt = 0;
+let santaTrailCacheKey = "";
 setSantaIconUrl(santaSvg);
 preloadSantaIcon();
 let alertsPrimed = false;
@@ -726,7 +730,9 @@ function renderDetail(): void {
     ["FROM", `${formatDistance(dist, config.units)} / ${formatHeading(brg)}`],
   ];
   // Destination, only when the route lookup found one: no placeholder, no error.
-  const destination = isSanta(item) ? "" : destinationText(item.callsign);
+  const destination = isSanta(item)
+    ? (item.destination || "North Pole")
+    : (item.destination || destinationText(item.callsign));
   if (destination) fields.push(["DEST", destination, "wide"]);
   detailGrid.replaceChildren();
   for (const [label, value, kind] of fields) {
@@ -896,19 +902,40 @@ function trailPoints(now: number): { id: string; points: { lat: number; lon: num
   return trailLines(trailHistory, visible(now).filter((item) => !isSanta(item)), now, keep);
 }
 
+function santaRingPx(): number {
+  const radius = Math.min(screen.clientWidth || 720, screen.clientHeight || 720) / 2;
+  return Math.max(40, radius * 0.9 - 28);
+}
+
 function santaTrailPoints(now: number): { lat: number; lon: number; age: number }[] {
   const santa = currentSanta();
   if (!santa) {
     santaTrail = [];
+    santaTrailCache = [];
+    santaTrailCacheKey = "";
     return [];
   }
-  const keep = 12000;
+  // Record even when normal aircraft trails are off. Santa's stars always show.
+  const keep = 120000;
   santaTrail = recordSantaTrail(santaTrail, santa.lat, santa.lon, now, keep);
-  const points = santaTrail.map((point) => ({
-    lat: point.lat,
-    lon: point.lon,
-    age: Math.min(1, Math.max(0, (now - point.t) / keep)),
-  }));
+  const clock = santaWallClock();
+  const ringPx = santaRingPx();
+  const cacheKey = `${Math.floor(clock.getTime() / 180)}|${rangeShown.toFixed(2)}|${ringPx.toFixed(1)}|${santaPreview.facingLeft}`;
+  let points = santaTrailCache;
+  if (cacheKey !== santaTrailCacheKey || now - santaTrailCacheAt > 180) {
+    points = santaFlightTrail(
+      clock,
+      config.home,
+      rangeShown,
+      ringPx,
+      santaPreview.facingLeft,
+    );
+    santaTrailCache = points;
+    santaTrailCacheAt = now;
+    santaTrailCacheKey = cacheKey;
+  } else {
+    points = santaTrailCache.map((point) => ({ ...point }));
+  }
   if (santaPreview.facingLeft != null && points.length < 8) {
     const pose = santaPoseAt(santaWallClock(), santaPreview.facingLeft);
     const back = pose.facingLeft ? 1 : -1;
@@ -921,6 +948,19 @@ function santaTrailPoints(now: number): { lat: number; lon: number; age: number 
     }
   }
   return points;
+}
+
+function santaPrevPosition(): { lat: number; lon: number } | null {
+  if (!currentSanta()) return null;
+  const clock = santaWallClock();
+  if (santaPreview.facingLeft != null) {
+    const pose = santaPoseAt(clock, santaPreview.facingLeft);
+    const back = pose.facingLeft ? 1 : -1;
+    const ghost = santaAircraft({ ...pose, east: pose.east + back * 0.05, north: pose.north }, config.home, rangeShown);
+    return { lat: ghost.lat, lon: ghost.lon };
+  }
+  const prev = santaAircraft(santaPoseAt(new Date(clock.getTime() - 400), null), config.home, rangeShown);
+  return { lat: prev.lat, lon: prev.lon };
 }
 
 function recordTrails(list: Aircraft[], now: number): void {
@@ -1130,6 +1170,8 @@ function frame(now: number): void {
       trails: trailPoints(now),
       santaTrail: santaTrailPoints(now),
       santaFacingLeft: currentSanta() ? santaPoseAt(santaWallClock(), santaPreview.facingLeft).facingLeft : false,
+      santaPrevLat: santaPrevPosition()?.lat,
+      santaPrevLon: santaPrevPosition()?.lon,
       santaNow: now,
       iconSet: activeIconSet(),
       watchOn: Boolean(config.watch?.enabled),
